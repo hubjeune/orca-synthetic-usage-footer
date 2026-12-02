@@ -2,11 +2,11 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "synthetic-usage",
-  "name": "Synthetic Usage",
+  "name": "Synthetic Usage for Orca",
   "version": "0.1.0",
   "description": "Displays Synthetic (synthetic.new) weekly and search API usage limits in Orca's footer status bar.",
   "license": "MIT",
-  "repository": "https://github.com/hubjeune/synthetic-provider",
+  "repository": "https://github.com/hubjeune/synthetic-usage",
   "homepage": "https://synthetic.new",
   "engines": {
     "orca": ">=1.4.248"
