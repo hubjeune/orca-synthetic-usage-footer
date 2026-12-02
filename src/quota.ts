@@ -1,4 +1,4 @@
-export type DisplayMode = 'both' | 'weekly' | 'fiveHour' | 'requests'
+export type DisplayMode = 'both' | 'weekly' | 'search'
 export type StatusTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 export type StatusIcon = 'gauge' | 'warning' | 'error'
 export type KeySource = 'secret' | 'env' | 'none'
@@ -10,17 +10,6 @@ export type PluginSettings = {
   warningThresholdPercent: number
   dangerThresholdPercent: number
   apiBaseUrl: string
-}
-
-export type FiveHourQuota = {
-  source: 'subscription' | 'rollingFiveHourLimit'
-  used: number
-  remaining: number
-  limit: number
-  percentRemaining: number
-  limited: boolean
-  renewsAt: string | null
-  tickPercent: number | null
 }
 
 export type WeeklyQuota = {
@@ -42,7 +31,6 @@ export type CounterQuota = {
 
 export type QuotaSnapshot = {
   fetchedAt: number
-  fiveHour: FiveHourQuota | null
   weekly: WeeklyQuota | null
   searchHourly: CounterQuota | null
   freeToolCalls: CounterQuota | null
@@ -75,7 +63,11 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   apiBaseUrl: 'https://api.synthetic.new'
 }
 
-const VALID_DISPLAY_MODES: readonly DisplayMode[] = ['both', 'weekly', 'fiveHour', 'requests']
+const VALID_DISPLAY_MODES: readonly DisplayMode[] = ['both', 'weekly', 'search']
+const LEGACY_DISPLAY_MODES: Record<string, DisplayMode> = {
+  fiveHour: 'both',
+  requests: 'both'
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -114,7 +106,9 @@ export function parseSettings(raw: Record<string, unknown> | undefined): PluginS
   const displayMode: DisplayMode =
     typeof rawMode === 'string' && VALID_DISPLAY_MODES.includes(rawMode as DisplayMode)
       ? (rawMode as DisplayMode)
-      : DEFAULT_SETTINGS.displayMode
+      : typeof rawMode === 'string' && rawMode in LEGACY_DISPLAY_MODES
+        ? LEGACY_DISPLAY_MODES[rawMode]
+        : DEFAULT_SETTINGS.displayMode
 
   const rawPoll = asFiniteNumber(source.pollIntervalSeconds)
   const pollIntervalSeconds =
@@ -164,47 +158,6 @@ function parseCounter(obj: unknown): CounterQuota | null {
   }
 }
 
-function parseFiveHour(raw: Record<string, unknown>): FiveHourQuota | null {
-  if (isRecord(raw.rollingFiveHourLimit)) {
-    const r = raw.rollingFiveHourLimit
-    const max = asFiniteNumber(r.max)
-    const remaining = asFiniteNumber(r.remaining)
-    if (max !== null && remaining !== null) {
-      const safeMax = Math.max(0, max)
-      const safeRemaining = Math.max(0, Math.min(safeMax, remaining))
-      const used = Math.max(0, safeMax - safeRemaining)
-      const percentRemaining = safeMax > 0 ? clampPercent((safeRemaining / safeMax) * 100) : 0
-      const limited = r.limited === true || (safeMax > 0 && safeRemaining <= 0)
-      return {
-        source: 'rollingFiveHourLimit',
-        used,
-        remaining: safeRemaining,
-        limit: safeMax,
-        percentRemaining,
-        limited,
-        renewsAt: asNonEmptyString(r.nextTickAt) ?? asNonEmptyString(r.renewsAt),
-        tickPercent: asFiniteNumber(r.tickPercent)
-      }
-    }
-  }
-
-  const sub = parseCounter(raw.subscription)
-  if (sub) {
-    return {
-      source: 'subscription',
-      used: sub.used,
-      remaining: sub.remaining,
-      limit: sub.limit,
-      percentRemaining: sub.percentRemaining,
-      limited: sub.limit > 0 && sub.remaining <= 0,
-      renewsAt: sub.renewsAt,
-      tickPercent: null
-    }
-  }
-
-  return null
-}
-
 function parseWeekly(raw: Record<string, unknown>): WeeklyQuota | null {
   if (isRecord(raw.planWeeklyLimit)) {
     const w = raw.planWeeklyLimit
@@ -249,18 +202,16 @@ export function parseSyntheticQuotas(raw: unknown, now = Date.now()): QuotaSnaps
     throw new Error('Unexpected response from Synthetic quotas API')
   }
 
-  const fiveHour = parseFiveHour(raw)
   const weekly = parseWeekly(raw)
   const searchHourly = isRecord(raw.search) ? parseCounter(raw.search.hourly) : null
   const freeToolCalls = parseCounter(raw.freeToolCalls)
 
-  if (!fiveHour && !weekly && !searchHourly && !freeToolCalls) {
+  if (!weekly && !searchHourly && !freeToolCalls) {
     throw new Error('Synthetic quotas response contained no recognized quota fields')
   }
 
   return {
     fetchedAt: now,
-    fiveHour,
     weekly,
     searchHourly,
     freeToolCalls
@@ -305,14 +256,10 @@ export function formatCountdown(isoTimestamp: string | null, now = Date.now()): 
 
 export function computeQuotaTone(snapshot: QuotaSnapshot, settings: PluginSettings): StatusTone {
   const percentages: number[] = []
-  if (snapshot.fiveHour) {
-    if (snapshot.fiveHour.limited) return 'danger'
-    percentages.push(snapshot.fiveHour.percentRemaining)
-  }
   if (snapshot.weekly) {
     percentages.push(snapshot.weekly.percentRemaining)
   }
-  if (percentages.length === 0 && snapshot.searchHourly) {
+  if (snapshot.searchHourly) {
     percentages.push(snapshot.searchHourly.percentRemaining)
   }
   if (percentages.length === 0) return 'neutral'
@@ -324,34 +271,21 @@ export function computeQuotaTone(snapshot: QuotaSnapshot, settings: PluginSettin
 }
 
 function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode): string {
-  const { fiveHour, weekly, searchHourly } = snapshot
+  const { weekly, searchHourly } = snapshot
 
   if (mode === 'weekly' && weekly) {
     return `Synthetic Wk ${formatCompactPercent(weekly.percentRemaining)}`
   }
-  if (mode === 'fiveHour' && fiveHour) {
-    return `Synthetic 5h ${formatCompactPercent(fiveHour.percentRemaining)}`
-  }
-  if (mode === 'requests') {
-    const parts: string[] = []
-    if (fiveHour) {
-      parts.push(`${Math.round(fiveHour.used)}/${Math.round(fiveHour.limit)}`)
-    }
-    if (weekly) {
-      parts.push(`Wk ${formatCompactPercent(weekly.percentRemaining)}`)
-    }
-    if (parts.length > 0) return `Synthetic ${parts.join(' · ')}`
+  if (mode === 'search' && searchHourly) {
+    return `Synthetic Search ${formatCompactPercent(searchHourly.percentRemaining)}`
   }
 
-  // Default ('both') or fallback if the chosen quota isn't present on this plan
+  // Default ('both') or fallback if the chosen quota isn't present on this plan.
   const parts: string[] = []
-  if (fiveHour) {
-    parts.push(`5h ${formatCompactPercent(fiveHour.percentRemaining)}`)
-  }
   if (weekly) {
     parts.push(`Wk ${formatCompactPercent(weekly.percentRemaining)}`)
   }
-  if (parts.length === 0 && searchHourly) {
+  if (searchHourly) {
     parts.push(`Search ${formatCompactPercent(searchHourly.percentRemaining)}`)
   }
   return parts.length > 0 ? `Synthetic ${parts.join(' · ')}` : 'Synthetic OK'
@@ -363,16 +297,6 @@ function formatTooltipLines(
   staleError: string | null
 ): string {
   const lines: string[] = ['Synthetic Usage Limits']
-
-  if (snapshot.fiveHour) {
-    const fh = snapshot.fiveHour
-    const renew = formatCountdown(fh.renewsAt, now)
-    const renewSuffix = renew ? ` · renews ${renew === 'now' ? 'now' : `in ${renew}`}` : ''
-    const limitedSuffix = fh.limited ? ' [LIMITED]' : ''
-    lines.push(
-      `5h Window: ${Math.round(fh.used)} / ${Math.round(fh.limit)} used (${formatDetailedPercent(fh.percentRemaining)} left)${limitedSuffix}${renewSuffix}`
-    )
-  }
 
   if (snapshot.weekly) {
     const wk = snapshot.weekly
@@ -393,7 +317,7 @@ function formatTooltipLines(
     const s = snapshot.searchHourly
     const renew = formatCountdown(s.renewsAt, now)
     const renewSuffix = renew ? ` · resets ${renew === 'now' ? 'now' : `in ${renew}`}` : ''
-    lines.push(`Search (hourly): ${Math.round(s.used)} / ${Math.round(s.limit)} used${renewSuffix}`)
+    lines.push(`Search: ${Math.round(s.used)} / ${Math.round(s.limit)} used (${formatDetailedPercent(s.percentRemaining)} left)${renewSuffix}`)
   }
 
   if (snapshot.freeToolCalls) {
@@ -488,15 +412,18 @@ export function formatSummaryMessage(state: QuotaState, now = Date.now()): strin
     return 'Synthetic quota is loading…'
   }
   const parts: string[] = []
-  if (state.snapshot.fiveHour) {
-    const fh = state.snapshot.fiveHour
-    parts.push(`5h: ${Math.round(fh.used)}/${Math.round(fh.limit)} (${formatDetailedPercent(fh.percentRemaining)} left)`)
-  }
   if (state.snapshot.weekly) {
     const wk = state.snapshot.weekly
     const regen = formatCountdown(wk.nextRegenAt, now)
     parts.push(
       `Weekly: ${formatDetailedPercent(wk.percentRemaining)} left${regen ? ` (regen in ${regen})` : ''}`
+    )
+  }
+  if (state.snapshot.searchHourly) {
+    const search = state.snapshot.searchHourly
+    const reset = formatCountdown(search.renewsAt, now)
+    parts.push(
+      `Search: ${Math.round(search.used)}/${Math.round(search.limit)} (${formatDetailedPercent(search.percentRemaining)} left)${reset ? ` (resets in ${reset})` : ''}`
     )
   }
   return parts.length > 0 ? `Synthetic — ${parts.join(' · ')}` : 'Synthetic quota refreshed.'

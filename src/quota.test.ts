@@ -4,6 +4,7 @@ import {
   computeQuotaTone,
   formatCountdown,
   formatStatusBarPresentation,
+  formatSummaryMessage,
   parseSettings,
   parseSyntheticQuotas,
   type QuotaState
@@ -11,8 +12,12 @@ import {
 
 const NOW = Date.parse('2026-12-02T22:36:00.000Z')
 
+function hasFiveHour(value: object): boolean {
+  return Object.prototype.hasOwnProperty.call(value, 'fiveHour')
+}
+
 describe('parseSyntheticQuotas', () => {
-  test('parses live v2 response with subscription, planWeeklyLimit, and search.hourly', () => {
+  test('parses live v2 response with planWeeklyLimit and search.hourly', () => {
     const snapshot = parseSyntheticQuotas(
       {
         subscription: {
@@ -37,13 +42,7 @@ describe('parseSyntheticQuotas', () => {
     )
 
     assert.equal(snapshot.fetchedAt, NOW)
-    assert.ok(snapshot.fiveHour)
-    assert.equal(snapshot.fiveHour.source, 'subscription')
-    assert.equal(snapshot.fiveHour.used, 125)
-    assert.equal(snapshot.fiveHour.remaining, 375)
-    assert.equal(snapshot.fiveHour.limit, 500)
-    assert.equal(snapshot.fiveHour.percentRemaining, 75)
-    assert.equal(snapshot.fiveHour.limited, false)
+    assert.equal(hasFiveHour(snapshot), false)
 
     assert.ok(snapshot.weekly)
     assert.equal(snapshot.weekly.source, 'planWeeklyLimit')
@@ -54,9 +53,10 @@ describe('parseSyntheticQuotas', () => {
     assert.equal(snapshot.searchHourly.used, 10)
     assert.equal(snapshot.searchHourly.remaining, 240)
     assert.equal(snapshot.searchHourly.limit, 250)
+    assert.equal(snapshot.searchHourly.percentRemaining, 96)
   })
 
-  test('parses legacy rollingFiveHourLimit, weeklyTokenLimit, and freeToolCalls', () => {
+  test('parses weeklyTokenLimit and freeToolCalls while ignoring the retired five-hour fields', () => {
     const snapshot = parseSyntheticQuotas(
       {
         rollingFiveHourLimit: {
@@ -81,12 +81,7 @@ describe('parseSyntheticQuotas', () => {
       NOW
     )
 
-    assert.ok(snapshot.fiveHour)
-    assert.equal(snapshot.fiveHour.source, 'rollingFiveHourLimit')
-    assert.equal(snapshot.fiveHour.used, 455)
-    assert.equal(snapshot.fiveHour.remaining, 45)
-    assert.equal(snapshot.fiveHour.limited, true)
-
+    assert.equal(hasFiveHour(snapshot), false)
     assert.ok(snapshot.weekly)
     assert.equal(snapshot.weekly.source, 'weeklyTokenLimit')
     assert.equal(snapshot.weekly.remainingCredits, 8450)
@@ -97,7 +92,15 @@ describe('parseSyntheticQuotas', () => {
     assert.equal(snapshot.freeToolCalls.remaining, 80)
   })
 
-  test('throws on unrecognized payloads', () => {
+  test('throws when a response only carries the retired five-hour limit', () => {
+    assert.throws(
+      () => parseSyntheticQuotas({ subscription: { limit: 500, requests: 1 } }, NOW),
+      /no recognized quota fields/
+    )
+    assert.throws(
+      () => parseSyntheticQuotas({ rollingFiveHourLimit: { remaining: 1, max: 500 } }, NOW),
+      /no recognized quota fields/
+    )
     assert.throws(() => parseSyntheticQuotas({}), /no recognized quota fields/)
     assert.throws(() => parseSyntheticQuotas(null), /Unexpected response/)
   })
@@ -117,7 +120,7 @@ describe('formatStatusBarPresentation & tones', () => {
     NOW
   )
 
-  test('renders both 5h and weekly percentages in default displayMode', () => {
+  test('renders weekly and search percentages in the default displayMode', () => {
     const state: QuotaState = {
       configured: true,
       keySource: 'secret',
@@ -129,16 +132,17 @@ describe('formatStatusBarPresentation & tones', () => {
       settings: DEFAULT_SETTINGS
     }
     const bar = formatStatusBarPresentation(state, NOW)
-    assert.equal(bar.text, 'Synthetic 5h 100% · Wk 77%')
+    assert.equal(bar.text, 'Synthetic Wk 77% · Search 99%')
     assert.equal(bar.tone, 'neutral')
     assert.equal(bar.icon, 'gauge')
-    assert.match(bar.tooltip, /5h Window: 0 \/ 500 used \(100% left\) · renews in 5h/)
+    assert.equal(/5h|5-hour|five-hour/i.test(bar.text), false)
+    assert.equal(/5h|5-hour|five-hour/i.test(bar.tooltip), false)
     assert.match(bar.tooltip, /Weekly: 77\.2% remaining \(\+2% in 3m\)/)
-    assert.match(bar.tooltip, /Search \(hourly\): 3 \/ 250 used/)
+    assert.match(bar.tooltip, /Search: 3 \/ 250 used \(98\.8% left\) · resets in 1h/)
   })
 
-  test('supports requests, weekly, and fiveHour display modes', () => {
-    const make = (displayMode: 'both' | 'weekly' | 'fiveHour' | 'requests'): string =>
+  test('supports both, weekly, and search display modes', () => {
+    const make = (displayMode: 'both' | 'weekly' | 'search'): string =>
       formatStatusBarPresentation(
         {
           configured: true,
@@ -153,26 +157,62 @@ describe('formatStatusBarPresentation & tones', () => {
         NOW
       ).text
 
+    assert.equal(make('both'), 'Synthetic Wk 77% · Search 99%')
     assert.equal(make('weekly'), 'Synthetic Wk 77%')
-    assert.equal(make('fiveHour'), 'Synthetic 5h 100%')
-    assert.equal(make('requests'), 'Synthetic 0/500 · Wk 77%')
+    assert.equal(make('search'), 'Synthetic Search 99%')
   })
 
-  test('applies warning and danger tones based on thresholds', () => {
+  test('falls back when one of the selected limits is absent', () => {
+    const weeklyOnly = parseSyntheticQuotas(
+      { planWeeklyLimit: { percentRemaining: 42 } },
+      NOW
+    )
+    const searchOnly = parseSyntheticQuotas(
+      { search: { hourly: { limit: 250, requests: 125 } } },
+      NOW
+    )
+    const state = (snapshot: typeof weeklyOnly): QuotaState => ({
+      configured: true,
+      keySource: 'secret',
+      status: 'ok',
+      snapshot,
+      error: null,
+      errorKind: null,
+      lastCheckedAt: NOW,
+      settings: { ...DEFAULT_SETTINGS, displayMode: 'search' }
+    })
+
+    assert.equal(formatStatusBarPresentation(state(weeklyOnly), NOW).text, 'Synthetic Wk 42%')
+    assert.equal(
+      formatStatusBarPresentation(
+        { ...state(searchOnly), settings: DEFAULT_SETTINGS },
+        NOW
+      ).text,
+      'Synthetic Search 50%'
+    )
+  })
+
+  test('applies warning and danger tones based on weekly and search thresholds', () => {
     const warnSnap = parseSyntheticQuotas(
       {
-        subscription: { limit: 500, requests: 400 },
+        search: { hourly: { limit: 250, requests: 200 } },
         planWeeklyLimit: { percentRemaining: 80 }
       },
       NOW
     )
     assert.equal(computeQuotaTone(warnSnap, DEFAULT_SETTINGS), 'warning')
 
-    const dangerSnap = parseSyntheticQuotas(
+    const dangerFromSearch = parseSyntheticQuotas(
       {
-        subscription: { limit: 500, requests: 0 },
-        planWeeklyLimit: { percentRemaining: 8 }
+        search: { hourly: { limit: 250, requests: 240 } },
+        planWeeklyLimit: { percentRemaining: 90 }
       },
+      NOW
+    )
+    assert.equal(computeQuotaTone(dangerFromSearch, DEFAULT_SETTINGS), 'danger')
+
+    const dangerSnap = parseSyntheticQuotas(
+      { planWeeklyLimit: { percentRemaining: 8 } },
       NOW
     )
     assert.equal(computeQuotaTone(dangerSnap, DEFAULT_SETTINGS), 'danger')
@@ -211,6 +251,32 @@ describe('formatStatusBarPresentation & tones', () => {
     assert.equal(authErr.text, 'Synthetic: Invalid key')
     assert.equal(authErr.tone, 'danger')
     assert.equal(authErr.icon, 'error')
+  })
+
+  test('maps retired display modes to the weekly and search default', () => {
+    for (const legacy of ['fiveHour', 'requests']) {
+      const parsed = parseSettings({ displayMode: legacy })
+      assert.equal(parsed.displayMode, 'both')
+    }
+    const invalid = parseSettings({ displayMode: 'invalid' })
+    assert.equal(invalid.displayMode, 'both')
+  })
+
+  test('summary message reports weekly and search without the retired five-hour limit', () => {
+    const state: QuotaState = {
+      configured: true,
+      keySource: 'secret',
+      status: 'ok',
+      snapshot: baseSnapshot,
+      error: null,
+      errorKind: null,
+      lastCheckedAt: NOW,
+      settings: DEFAULT_SETTINGS
+    }
+    const summary = formatSummaryMessage(state, NOW)
+    assert.match(summary, /Weekly: 77\.2% left \(regen in 3m\)/)
+    assert.match(summary, /Search: 3\/250 \(98\.8% left\) \(resets in 1h\)/)
+    assert.equal(/5h|5-hour|five-hour/i.test(summary), false)
   })
 
   test('formats countdown durations and clamps settings', () => {

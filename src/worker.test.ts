@@ -105,16 +105,19 @@ test('polls /v2/quotas with saved secret and updates status bar + panels', async
   }[]
   const latest = updates[updates.length - 1]
   assert.equal(latest.id, 'quota')
-  assert.equal(latest.text, 'Synthetic 5h 90% · Wk 77%')
+  assert.equal(latest.text, 'Synthetic Wk 77% · Search 100%')
   assert.equal(latest.tone, 'neutral')
   assert.match(latest.tooltip, /Weekly: 77\.2% remaining/)
+  assert.match(latest.tooltip, /Search: 0 \/ 250 used \(100% left\)/)
+  assert.equal(/5h|5-hour|five-hour/i.test(latest.tooltip), false)
 
   assert.ok(worker.posts.some((p) => p.event === 'quota.updated'))
   assert.ok(host.data().storage.lastSnapshot)
 
   const cmdOut = await worker.command('synthetic.refresh')
-  assert.match(String(cmdOut), /5h: 50\/500/)
   assert.match(String(cmdOut), /Weekly: 77\.2%/)
+  assert.match(String(cmdOut), /Search: 0\/250 \(100% left\)/)
+  assert.equal(/5h|5-hour|five-hour/i.test(String(cmdOut)), false)
 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
@@ -145,8 +148,8 @@ test('saves and clears API key through panel requests', async () => {
 
   const updatesAfterSave = host.callsOf('statusBar.update') as { text: string; tone: string }[]
   const afterSave = updatesAfterSave[updatesAfterSave.length - 1]
-  assert.equal(afterSave.text, 'Synthetic 5h 10% · Wk 12%')
-  assert.equal(afterSave.tone, 'danger')
+  assert.equal(afterSave.text, 'Synthetic Wk 12%')
+  assert.equal(afterSave.tone, 'warning')
 
   const cleared = await worker.request('auth.clearApiKey')
   assert.equal(cleared.configured, false)

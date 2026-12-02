@@ -30,7 +30,7 @@ import {
   computeQuotaTone,
   formatCountdown,
   formatDetailedPercent,
-  type FiveHourQuota,
+  type CounterQuota,
   type QuotaState,
   type WeeklyQuota
 } from './quota'
@@ -41,8 +41,8 @@ const busy = atom(false)
 const actionError = atom<string | null>(null)
 const actionNotice = atom<string | null>(null)
 
-function percentTone(percent: number, warn: number, danger: number, limited = false): Tone {
-  if (limited || percent <= danger) return 'danger'
+function percentTone(percent: number, warn: number, danger: number): Tone {
+  if (percent <= danger) return 'danger'
   if (percent <= warn) return 'warning'
   return 'success'
 }
@@ -172,49 +172,34 @@ function WeeklyCard({ weekly, warn, danger }: { weekly: WeeklyQuota; warn: numbe
   )
 }
 
-function FiveHourCard({
-  fiveHour,
-  warn,
-  danger
-}: {
-  fiveHour: FiveHourQuota
-  warn: number
-  danger: number
-}) {
-  const pct = Math.round(fiveHour.percentRemaining)
-  const tone = percentTone(fiveHour.percentRemaining, warn, danger, fiveHour.limited)
-  const renew = formatCountdown(fiveHour.renewsAt)
+function SearchCard({ search, warn, danger }: { search: CounterQuota; warn: number; danger: number }) {
+  const pct = Math.round(search.percentRemaining)
+  const tone = percentTone(search.percentRemaining, warn, danger)
+  const reset = formatCountdown(search.renewsAt)
   const items: KeyValueItem[] = [
     {
       label: 'Used',
-      value: `${Math.round(fiveHour.used)} / ${Math.round(fiveHour.limit)} requests`
+      value: `${Math.round(search.used)} / ${Math.round(search.limit)} requests`
     },
     {
       label: 'Remaining',
-      value: `${Math.round(fiveHour.remaining)} requests`,
+      value: `${Math.round(search.remaining)} requests`,
       tone
     }
   ]
-  if (renew) {
-    items.push({
-      label: fiveHour.source === 'rollingFiveHourLimit' ? 'Next tick' : 'Renews',
-      value: renew === 'now' ? 'now' : `in ${renew}`
-    })
+  if (reset) {
+    items.push({ label: 'Resets', value: reset === 'now' ? 'now' : `in ${reset}` })
   }
 
   return (
-    <Card title="5-Hour Window">
+    <Card title="Search Limit">
       <Stack gap="sm">
         <Row justify="between" align="center">
-          <Text weight="semibold">
-            {fiveHour.limited
-              ? 'Rate limited'
-              : `${formatDetailedPercent(fiveHour.percentRemaining)} remaining`}
-          </Text>
-          <Badge tone={tone}>{fiveHour.limited ? 'Limited' : `${pct}%`}</Badge>
+          <Text weight="semibold">{formatDetailedPercent(search.percentRemaining)} remaining</Text>
+          <Badge tone={tone}>{pct}%</Badge>
         </Row>
-        <Progress label="5-hour window remaining" labelHidden value={pct} />
-        <KeyValue label="5-hour window details" items={items} />
+        <Progress label="Search limit remaining" labelHidden value={pct} />
+        <KeyValue label="Search limit details" items={items} />
       </Stack>
     </Card>
   )
@@ -316,14 +301,6 @@ export default function SyntheticUsagePanel() {
   const danger = state.settings.dangerThresholdPercent
 
   const secondaryItems: KeyValueItem[] = []
-  if (snapshot?.searchHourly) {
-    const s = snapshot.searchHourly
-    const reset = formatCountdown(s.renewsAt)
-    secondaryItems.push({
-      label: 'Search (hourly)',
-      value: `${Math.round(s.used)} / ${Math.round(s.limit)}${reset ? ` · resets ${reset === 'now' ? 'now' : `in ${reset}`}` : ''}`
-    })
-  }
   if (snapshot?.freeToolCalls) {
     const f = snapshot.freeToolCalls
     secondaryItems.push({
@@ -374,7 +351,7 @@ export default function SyntheticUsagePanel() {
       {!state.configured ? (
         <EmptyState
           title="No Synthetic API key"
-          description="Add your Synthetic API key below to display your 5-hour and weekly usage limits in Orca's footer bar."
+          description="Add your Synthetic API key below to display your weekly and search usage limits in Orca's footer bar."
           icon="gauge"
         />
       ) : null}
@@ -390,8 +367,8 @@ export default function SyntheticUsagePanel() {
 
       {snapshot?.weekly ? <WeeklyCard weekly={snapshot.weekly} warn={warn} danger={danger} /> : null}
 
-      {snapshot?.fiveHour ? (
-        <FiveHourCard fiveHour={snapshot.fiveHour} warn={warn} danger={danger} />
+      {snapshot?.searchHourly ? (
+        <SearchCard search={snapshot.searchHourly} warn={warn} danger={danger} />
       ) : null}
 
       {secondaryItems.length > 0 ? (

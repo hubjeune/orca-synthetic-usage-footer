@@ -10,16 +10,6 @@ const sampleOkState: QuotaState = {
   status: 'ok',
   snapshot: {
     fetchedAt: NOW,
-    fiveHour: {
-      source: 'subscription',
-      used: 25,
-      remaining: 475,
-      limit: 500,
-      percentRemaining: 95,
-      limited: false,
-      renewsAt: '2026-12-03T03:36:00.000Z',
-      tickPercent: null
-    },
     weekly: {
       source: 'planWeeklyLimit',
       percentRemaining: 77.2,
@@ -74,7 +64,26 @@ test('guides user to enter an API key when unconfigured and saves it', async () 
 
   assert.equal(savedKey, 'syn_my_secret_key')
   assert.ok(view.find({ text: /77\.2% remaining/ }))
-  assert.ok(view.find({ text: /95% remaining/ }))
+  assert.ok(view.find({ text: /98\.4% remaining/ }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('renders the weekly and search limits without the retired five-hour card', async () => {
+  const host = mockHost({
+    requests: {
+      'quota.getState': () => sampleOkState
+    }
+  })
+
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ text: /Weekly Limit/ }))
+  assert.ok(view.find({ text: /Search Limit/ }))
+  assert.ok(view.find({ text: /246 requests/ }))
+  assert.equal(view.find({ text: /5-Hour Window/i }), null)
+  assert.equal(view.find({ text: /5-hour window/i }), null)
+  assert.equal(view.find({ text: /5h/i }), null)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])
   await view.unmount()
@@ -94,6 +103,12 @@ test('renders quotas and updates on refresh and worker push events', async () =>
             weekly: {
               ...sampleOkState.snapshot!.weekly!,
               percentRemaining: 64.5
+            },
+            searchHourly: {
+              ...sampleOkState.snapshot!.searchHourly!,
+              used: 125,
+              remaining: 125,
+              percentRemaining: 50
             }
           }
         }
@@ -103,10 +118,12 @@ test('renders quotas and updates on refresh and worker push events', async () =>
 
   const view = await mount(panel, { host })
   assert.ok(view.find({ text: /77\.2% remaining/ }))
+  assert.ok(view.find({ text: /98\.4% remaining/ }))
 
   await view.press({ label: 'Refresh Synthetic usage' })
   assert.equal(refreshed, true)
   assert.ok(view.find({ text: /64\.5% remaining/ }))
+  assert.ok(view.find({ text: /50% remaining/ }))
 
   await view.post('quota.updated', {
     ...sampleOkState,

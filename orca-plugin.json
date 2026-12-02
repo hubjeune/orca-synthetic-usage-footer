@@ -4,7 +4,7 @@
   "id": "synthetic-usage",
   "name": "Synthetic Usage",
   "version": "0.1.0",
-  "description": "Displays Synthetic (synthetic.new) API usage limits and quotas in Orca's footer status bar.",
+  "description": "Displays Synthetic (synthetic.new) weekly and search API usage limits in Orca's footer status bar.",
   "license": "MIT",
   "repository": "https://github.com/hubjeune/synthetic-provider",
   "homepage": "https://synthetic.new",
@@ -47,12 +47,11 @@
         "description": "Choose which Synthetic usage limits are shown in the footer bar.",
         "type": "string",
         "default": "both",
-        "enum": ["both", "weekly", "fiveHour", "requests"],
+        "enum": ["both", "weekly", "search"],
         "enumLabels": [
-          "5h % + Weekly % (e.g. Synthetic 5h 100% · Wk 77%)",
+          "Weekly % + Search % (e.g. Synthetic Wk 77% · Search 98%)",
           "Weekly % only (e.g. Synthetic Wk 77%)",
-          "5h window % only (e.g. Synthetic 5h 100%)",
-          "5h requests + Weekly % (e.g. Synthetic 0/500 · Wk 77%)"
+          "Search % only (e.g. Synthetic Search 98%)"
         ]
       },
       {

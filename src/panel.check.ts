@@ -9,16 +9,6 @@ const healthyState: QuotaState = {
   status: 'ok',
   snapshot: {
     fetchedAt: NOW,
-    fiveHour: {
-      source: 'subscription',
-      used: 42,
-      remaining: 458,
-      limit: 500,
-      percentRemaining: 91.6,
-      limited: false,
-      renewsAt: '2026-12-03T03:36:00.000Z',
-      tickPercent: null
-    },
     weekly: {
       source: 'planWeeklyLimit',
       percentRemaining: 77.2,
@@ -46,15 +36,15 @@ const lowQuotaState: QuotaState = {
   ...healthyState,
   snapshot: {
     ...healthyState.snapshot!,
-    fiveHour: {
-      ...healthyState.snapshot!.fiveHour!,
-      used: 470,
-      remaining: 30,
-      percentRemaining: 6
-    },
     weekly: {
       ...healthyState.snapshot!.weekly!,
       percentRemaining: 18.4
+    },
+    searchHourly: {
+      ...healthyState.snapshot!.searchHourly!,
+      used: 230,
+      remaining: 20,
+      percentRemaining: 8
     }
   }
 }
