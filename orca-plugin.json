@@ -44,14 +44,14 @@
       {
         "key": "displayMode",
         "title": "Footer Bar Format",
-        "description": "Choose which Synthetic usage limits are shown in the footer bar.",
+        "description": "Choose which remaining percentages and short event countdowns are shown in the footer bar.",
         "type": "string",
         "default": "both",
         "enum": ["both", "weekly", "search"],
         "enumLabels": [
-          "Weekly + Search remaining bars and regen/reset times",
-          "Weekly remaining bar and regen time",
-          "Search remaining bar and reset time"
+          "Weekly + Search remaining percentages and countdowns",
+          "Weekly remaining percentage and countdown",
+          "Search remaining percentage and countdown"
         ]
       },
       {

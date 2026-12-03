@@ -81,6 +81,26 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+/** Full zoned API date-times, e.g. https://dev.synthetic.new/docs/synthetic/quotas.
+ * Keep valid offsets and fractional precision; reject legacy Date.parse spellings
+ * and calendar/clock overflow before JavaScript can normalize them. */
+export function normalizeEventTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match || match[0] !== value) return null
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, zone] = match
+  const year = Number(yearText)
+  const month = Number(monthText)
+  const day = Number(dayText)
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth[month - 1] ||
+      Number(hourText) > 23 || Number(minuteText) > 59 || Number(secondText) > 59) return null
+  if (zone.toUpperCase() !== 'Z' && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4)) > 59)) return null
+  const timestamp = value.toUpperCase()
+  return Number.isFinite(Date.parse(timestamp)) ? timestamp : null
+}
+
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.max(0, Math.min(100, value))
@@ -154,7 +174,7 @@ function parseCounter(obj: unknown): CounterQuota | null {
     remaining,
     limit: safeLimit,
     percentRemaining,
-    renewsAt: asNonEmptyString(obj.renewsAt)
+    renewsAt: normalizeEventTimestamp(obj.renewsAt)
   }
 }
 
@@ -166,7 +186,7 @@ function parseWeekly(raw: Record<string, unknown>): WeeklyQuota | null {
       return {
         source: 'planWeeklyLimit',
         percentRemaining: clampPercent(pct),
-        nextRegenAt: asNonEmptyString(w.nextRegenAt),
+        nextRegenAt: normalizeEventTimestamp(w.nextRegenAt),
         nextRegenPercent: asFiniteNumber(w.nextRegenPercent),
         remainingCredits: asFiniteNumber(w.remainingCredits),
         maxCredits: asFiniteNumber(w.maxCredits)
@@ -186,7 +206,7 @@ function parseWeekly(raw: Record<string, unknown>): WeeklyQuota | null {
       return {
         source: 'weeklyTokenLimit',
         percentRemaining: clampPercent(pct),
-        nextRegenAt: asNonEmptyString(w.nextRegenAt),
+        nextRegenAt: normalizeEventTimestamp(w.nextRegenAt),
         nextRegenPercent: asFiniteNumber(w.nextRegenPercent),
         remainingCredits,
         maxCredits
@@ -218,6 +238,27 @@ export function parseSyntheticQuotas(raw: unknown, now = Date.now()): QuotaSnaps
   }
 }
 
+/** Rebuild legacy persisted snapshots through the same boundary as live quotas. */
+export function parseCachedSnapshot(value: unknown): QuotaSnapshot | null {
+  if (!isRecord(value)) return null
+  const fetchedAt = asFiniteNumber(value.fetchedAt)
+  if (fetchedAt === null) return null
+  const weekly = isRecord(value.weekly) ? value.weekly : null
+  const counter = (raw: unknown): unknown => isRecord(raw)
+    ? { limit: raw.limit, requests: raw.used, renewsAt: raw.renewsAt }
+    : null
+  try {
+    return parseSyntheticQuotas({
+      planWeeklyLimit: weekly?.source === 'planWeeklyLimit' ? weekly : null,
+      weeklyTokenLimit: weekly?.source === 'weeklyTokenLimit' ? weekly : null,
+      search: { hourly: counter(value.searchHourly) },
+      freeToolCalls: counter(value.freeToolCalls)
+    }, fetchedAt)
+  } catch {
+    return null
+  }
+}
+
 export function formatCompactPercent(percent: number): string {
   const clamped = clampPercent(percent)
   if (clamped > 0 && clamped < 1) {
@@ -235,8 +276,9 @@ export function formatDetailedPercent(percent: number): string {
 }
 
 export function formatCountdown(isoTimestamp: string | null, now = Date.now()): string | null {
-  if (!isoTimestamp) return null
-  const targetMs = Date.parse(isoTimestamp)
+  const timestamp = normalizeEventTimestamp(isoTimestamp)
+  if (!timestamp) return null
+  const targetMs = Date.parse(timestamp)
   if (!Number.isFinite(targetMs)) return null
   const diffMs = targetMs - now
   if (diffMs <= 0) return 'now'
@@ -270,18 +312,10 @@ export function computeQuotaTone(snapshot: QuotaSnapshot, settings: PluginSettin
   return 'neutral'
 }
 
-function formatRemainingBar(percentRemaining: number): string {
-  // statusBar.update only accepts plain text, so approximate the remaining
-  // fraction with five segments and keep the precise percentage beside it.
-  const filled = Math.round(clampPercent(percentRemaining) / 20)
-  return '▰'.repeat(filled) + '▱'.repeat(5 - filled)
-}
-
 function formatFooterQuota(
   label: string,
   percentRemaining: number,
   timestamp: string | null,
-  event: 'regen' | 'reset',
   now: number
 ): string {
   const countdown = formatCountdown(timestamp, now)
@@ -290,24 +324,24 @@ function formatFooterQuota(
   // dates too, so both limits plus a stale marker always fit the host contract.
   let compactTime = countdown?.split(' ')[0] ?? null
   if (compactTime?.endsWith('d') && Number.parseInt(compactTime, 10) > 99) compactTime = '>99d'
-  const time = compactTime ? ` ${event}${compactTime === 'now' ? ' ' : ''}${compactTime}` : ''
-  return `${label}${formatRemainingBar(percentRemaining)}${formatCompactPercent(percentRemaining)}${time}`
+  const time = compactTime ? ` · ${compactTime}` : ''
+  return `${label} ${formatCompactPercent(percentRemaining)}${time}`
 }
 
 function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode, now: number): string {
   const { weekly, searchHourly } = snapshot
   const weeklyText = weekly
-    ? formatFooterQuota('Wk', weekly.percentRemaining, weekly.nextRegenAt, 'regen', now)
+    ? formatFooterQuota('Wk', weekly.percentRemaining, weekly.nextRegenAt, now)
     : null
   const searchText = searchHourly
-    ? formatFooterQuota('Search', searchHourly.percentRemaining, searchHourly.renewsAt, 'reset', now)
+    ? formatFooterQuota('Search', searchHourly.percentRemaining, searchHourly.renewsAt, now)
     : null
 
   if (mode === 'weekly' && weeklyText) {
-    return `Synthetic left ${weeklyText}`
+    return `Synthetic ${weeklyText}`
   }
   if (mode === 'search' && searchText) {
-    return `Synthetic left ${searchText}`
+    return `Synthetic ${searchText}`
   }
 
   // Default ('both') or fallback if the chosen quota isn't present on this plan.
@@ -318,7 +352,17 @@ function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode, now: numb
   if (searchText) {
     parts.push(searchText)
   }
-  return parts.length > 0 ? `Synthetic left ${parts.join(' ')}` : 'Synthetic OK'
+  return parts.length > 0 ? `Synthetic ${parts.join(' | ')}` : 'Synthetic OK'
+}
+
+const TOOLTIP_MAX_LENGTH = 256
+
+function limitText(text: string, maxLength: number): string {
+  return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1)}…`
+}
+
+function formatErrorTooltip(message: string, guidance: string): string {
+  return `${limitText(message, TOOLTIP_MAX_LENGTH - guidance.length - 1)}\n${guidance}`
 }
 
 function formatTooltipLines(
@@ -327,43 +371,65 @@ function formatTooltipLines(
   staleError: string | null
 ): string {
   const lines: string[] = ['Synthetic Usage Limits']
+  const upgrades: { index: number; text: string }[] = []
+  const optional: string[] = []
 
   if (snapshot.weekly) {
     const wk = snapshot.weekly
     const regenTime = formatCountdown(wk.nextRegenAt, now)
     let regenSuffix = ''
     if (regenTime) {
-      const amount = wk.nextRegenPercent !== null ? `+${wk.nextRegenPercent}% ` : 'regen '
-      regenSuffix = ` (${amount}${regenTime === 'now' ? 'now' : `in ${regenTime}`})`
+      regenSuffix = ` · regen ${regenTime === 'now' ? 'now' : `in ${regenTime}`} (may be partial)`
     }
-    const creditsSuffix =
-      wk.remainingCredits !== null && wk.maxCredits !== null
-        ? ` · ${Math.round(wk.remainingCredits).toLocaleString('en-US')} / ${Math.round(wk.maxCredits).toLocaleString('en-US')} credits`
-        : ''
-    lines.push(`Weekly: ${formatDetailedPercent(wk.percentRemaining)} remaining${creditsSuffix}${regenSuffix}`)
+    const weekly = `Weekly: ${formatDetailedPercent(wk.percentRemaining)} remaining${regenSuffix}`
+    if (regenTime && wk.nextRegenPercent !== null) {
+      upgrades.push({ index: lines.length, text: weekly.replace(' · regen ', ` · regen +${wk.nextRegenPercent}% `) })
+    }
+    lines.push(weekly)
+    if (wk.remainingCredits !== null && wk.maxCredits !== null) {
+      optional.push(`Weekly: ${Math.round(wk.remainingCredits).toLocaleString('en-US')} / ${Math.round(wk.maxCredits).toLocaleString('en-US')} credits`)
+    }
   }
 
   if (snapshot.searchHourly) {
     const s = snapshot.searchHourly
     const renew = formatCountdown(s.renewsAt, now)
     const renewSuffix = renew ? ` · resets ${renew === 'now' ? 'now' : `in ${renew}`}` : ''
-    lines.push(`Search: ${Math.round(s.used)} / ${Math.round(s.limit)} used (${formatDetailedPercent(s.percentRemaining)} left)${renewSuffix}`)
+    const percent = `${formatDetailedPercent(s.percentRemaining)} left`
+    upgrades.push({
+      index: lines.length,
+      text: `Search: ${Math.round(s.used)} / ${Math.round(s.limit)} used (${percent})${renewSuffix}`
+    })
+    lines.push(`Search: ${percent}${renewSuffix}`)
   }
 
   if (snapshot.freeToolCalls) {
     const f = snapshot.freeToolCalls
-    lines.push(`Free tool calls: ${Math.round(f.used)} / ${Math.round(f.limit)} used`)
+    optional.push(`Free tool calls: ${Math.round(f.used)} / ${Math.round(f.limit)} used`)
   }
 
   if (staleError) {
-    lines.push(`Last refresh failed: ${staleError}`)
+    // Worker failures are fixed safe messages; reserve a concise reason even if
+    // a caller supplies a longer one, before considering optional quota counters.
+    lines.push(`Last refresh failed: ${limitText(staleError, 64)}`)
   }
 
   lines.push('Click to refresh')
+  // Percentages, event timing/partial regeneration, stale status and the action
+  // already have their space. Never slice them away to accommodate large numbers.
+  for (const { index, text } of upgrades) {
+    const previous = lines[index]
+    lines[index] = text
+    if (lines.join('\n').length > TOOLTIP_MAX_LENGTH) lines[index] = previous
+  }
+  for (const detail of optional) {
+    const candidate = [...lines.slice(0, -1), detail, lines[lines.length - 1]]
+    if (candidate.join('\n').length <= TOOLTIP_MAX_LENGTH) lines.splice(lines.length - 1, 0, detail)
+  }
   return lines.join('\n')
 }
 
-export function formatStatusBarPresentation(
+function makeStatusBarPresentation(
   state: QuotaState,
   now = Date.now()
 ): StatusBarPresentation {
@@ -393,7 +459,7 @@ export function formatStatusBarPresentation(
       text: 'Synthetic: Invalid key',
       icon: 'error',
       tone: 'danger',
-      tooltip: `${state.error ?? 'Authentication failed.'}\nOpen the Synthetic Usage panel to update your API key.`,
+      tooltip: formatErrorTooltip(state.error ?? 'Authentication failed.', 'Open the Synthetic Usage panel to update your API key.'),
       visible: true
     }
   }
@@ -426,9 +492,15 @@ export function formatStatusBarPresentation(
     text: shortError,
     icon: state.errorKind === 'network' || state.errorKind === 'rate_limit' ? 'warning' : 'error',
     tone: state.errorKind === 'network' || state.errorKind === 'rate_limit' ? 'warning' : 'danger',
-    tooltip: `${state.error ?? 'Failed to fetch Synthetic quotas.'}\nClick to retry.`,
+    tooltip: formatErrorTooltip(state.error ?? 'Failed to fetch Synthetic quotas.', 'Click to retry.'),
     visible: true
   }
+}
+
+export function formatStatusBarPresentation(state: QuotaState, now = Date.now()): StatusBarPresentation {
+  const presentation = makeStatusBarPresentation(state, now)
+  // Enforce Orca's limit at the public boundary for every state, not just snapshots.
+  return { ...presentation, tooltip: limitText(presentation.tooltip, TOOLTIP_MAX_LENGTH) }
 }
 
 export function formatSummaryMessage(state: QuotaState, now = Date.now()): string {
