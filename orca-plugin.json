@@ -1,0 +1,105 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "synthetic-usage",
+  "name": "orca-synthetic-usage-footer",
+  "version": "0.1.0",
+  "description": "Displays Synthetic (synthetic.new) weekly and search API usage limits in Orca's footer status bar.",
+  "license": "MIT",
+  "repository": "https://github.com/hubjeune/orca-synthetic-usage-footer",
+  "homepage": "https://synthetic.new",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "statusBarItems": [
+      {
+        "id": "quota",
+        "text": "Synthetic …",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "Synthetic usage limits — click to refresh",
+        "command": "synthetic.refresh"
+      }
+    ],
+    "commands": [
+      {
+        "id": "synthetic.refresh",
+        "title": "Refresh orca-synthetic-usage-footer"
+      }
+    ],
+    "panels": [
+      {
+        "id": "usage",
+        "title": "Synthetic usage",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "displayMode",
+        "title": "Footer Bar Format",
+        "description": "Choose which remaining percentages and short event countdowns are shown in the footer bar.",
+        "type": "string",
+        "default": "both",
+        "enum": ["both", "weekly", "search"],
+        "enumLabels": [
+          "Weekly + Search remaining percentages and countdowns",
+          "Weekly remaining percentage and countdown",
+          "Search remaining percentage and countdown"
+        ]
+      },
+      {
+        "key": "pollIntervalSeconds",
+        "title": "Poll Interval (seconds)",
+        "description": "How often to poll https://api.synthetic.new/v2/quotas. Quota checks do not count against your limits.",
+        "type": "integer",
+        "default": 60,
+        "minimum": 15,
+        "maximum": 3600
+      },
+      {
+        "key": "warningThresholdPercent",
+        "title": "Warning Threshold (% remaining)",
+        "description": "Highlight the footer bar item as a warning when remaining quota drops to or below this percentage.",
+        "type": "integer",
+        "default": 25,
+        "minimum": 1,
+        "maximum": 99
+      },
+      {
+        "key": "dangerThresholdPercent",
+        "title": "Danger Threshold (% remaining)",
+        "description": "Highlight the footer bar item as critical when remaining quota drops to or below this percentage.",
+        "type": "integer",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 99
+      },
+      {
+        "key": "apiBaseUrl",
+        "title": "API Base URL",
+        "description": "Base URL for the Synthetic API.",
+        "type": "string",
+        "default": "https://api.synthetic.new",
+        "placeholder": "https://api.synthetic.new"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}
