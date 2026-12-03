@@ -113,7 +113,7 @@ test('polls /v2/quotas with saved secret and updates status bar + panels', async
   }[]
   const latest = updates[updates.length - 1]
   assert.equal(latest.id, 'quota')
-  assert.equal(latest.text, 'Synthetic left Wk▰▰▰▰▱77% regen3m Search▰▰▰▰▰100% reset1h')
+  assert.equal(latest.text, 'Synthetic Wk 77% · 3m | Search 100% · 1h')
   assert.equal(latest.tone, 'neutral')
   assert.match(latest.tooltip, /Weekly: 77\.2% remaining/)
   assert.match(latest.tooltip, /Search: 0 \/ 250 used \(100% left\)/)
@@ -158,7 +158,7 @@ test('saves and clears API key through panel requests', async () => {
 
   const updatesAfterSave = host.callsOf('statusBar.update') as { text: string; tone: string }[]
   const afterSave = updatesAfterSave[updatesAfterSave.length - 1]
-  assert.equal(afterSave.text, 'Synthetic left Wk▰▱▱▱▱12%')
+  assert.equal(afterSave.text, 'Synthetic Wk 12%')
   assert.equal(afterSave.tone, 'warning')
 
   const cleared = await worker.request('auth.clearApiKey')
@@ -213,9 +213,44 @@ test('the longest stale footer fits the real host text limit', async () => {
   await worker.request('quota.refresh')
   const updates = host.callsOf('statusBar.update') as { text: string; tooltip: string }[]
   const latest = updates[updates.length - 1]
-  assert.equal(latest.text, 'Synthetic left Wk▰▰▰▰▰100% regen>99d Search▰▰▰▰▰100% reset>99d !')
-  assert.equal(latest.text.length, 64)
+  assert.equal(latest.text, 'Synthetic Wk 100% · >99d | Search 100% · >99d !')
+  assert.ok(latest.text.length <= 64)
   assert.match(latest.tooltip, /Last refresh failed: Synthetic API returned HTTP 503/)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('expanded tooltip details stay within the host limit when a cached refresh fails', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+
+  let fetchCount = 0
+  stubFetch(() => {
+    if (++fetchCount > 1) return new Response('Unavailable', { status: 503 })
+    return new Response(JSON.stringify({
+      planWeeklyLimit: {
+        percentRemaining: 77.2,
+        nextRegenAt: '2026-12-02T22:39:16.000Z',
+        nextRegenPercent: 2,
+        remainingCredits: 7720,
+        maxCredits: 10000
+      },
+      search: { hourly: { limit: 250, requests: 3, renewsAt: '2026-12-02T23:36:00.000Z' } },
+      freeToolCalls: { limit: 100, requests: 20 }
+    }), { status: 200 })
+  })
+
+  const host = mockHost({ secrets: { apiKey: 'syn_tooltip_test' } })
+  const worker = await mountWorker(main, { host })
+  await worker.request('quota.refresh')
+  const updates = host.callsOf('statusBar.update') as { text: string; tooltip: string }[]
+  const latest = updates[updates.length - 1]
+  assert.equal(latest.text, 'Synthetic Wk 77% · 3m | Search 99% · 1h !')
+  assert.ok(latest.tooltip.length <= 256)
+  assert.match(latest.tooltip, /77\.2% remaining.*regen \+2% in 3m \(may be partial\)/)
+  assert.match(latest.tooltip, /98\.8% left.*resets in 1h/)
+  assert.match(latest.tooltip, /Last refresh failed:/)
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -259,7 +294,7 @@ test('ticks footer countdowns without fetching, preserves stale quotas, and disp
       return updates[updates.length - 1]
     }
     assert.equal(fetchCount, 1)
-    assert.match(latest().text, /50% regen3m.*50% reset1h/)
+    assert.match(latest().text, /50% · 3m.*50% · 1h/)
     assert.deepEqual([...timers].map((timer) => timer.intervalMs).sort((a, b) => a - b), [60_000, 3_600_000])
     const footerTimer = [...timers].find((timer) => timer.intervalMs === 60_000)!
 
@@ -267,7 +302,7 @@ test('ticks footer countdowns without fetching, preserves stale quotas, and disp
     footerTimer.callback()
     await Promise.resolve()
     assert.equal(fetchCount, 1)
-    assert.match(latest().text, /50% regen2m.*50% reset59m/)
+    assert.match(latest().text, /50% · 2m.*50% · 59m/)
 
     await worker.request('quota.refresh')
     assert.equal(fetchCount, 2)
@@ -276,7 +311,7 @@ test('ticks footer countdowns without fetching, preserves stale quotas, and disp
     footerTimer.callback()
     await Promise.resolve()
     assert.equal(fetchCount, 2)
-    assert.equal(latest().text, 'Synthetic left Wk▰▰▰▱▱50% regen now Search▰▰▰▱▱50% reset56m !')
+    assert.equal(latest().text, 'Synthetic Wk 50% · now | Search 50% · 56m !')
     assert.match(latest().tooltip, /Last refresh failed: Offline/)
 
     await worker.request('auth.clearApiKey')

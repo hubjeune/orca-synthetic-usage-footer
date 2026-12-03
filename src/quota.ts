@@ -270,18 +270,10 @@ export function computeQuotaTone(snapshot: QuotaSnapshot, settings: PluginSettin
   return 'neutral'
 }
 
-function formatRemainingBar(percentRemaining: number): string {
-  // statusBar.update only accepts plain text, so approximate the remaining
-  // fraction with five segments and keep the precise percentage beside it.
-  const filled = Math.round(clampPercent(percentRemaining) / 20)
-  return '▰'.repeat(filled) + '▱'.repeat(5 - filled)
-}
-
 function formatFooterQuota(
   label: string,
   percentRemaining: number,
   timestamp: string | null,
-  event: 'regen' | 'reset',
   now: number
 ): string {
   const countdown = formatCountdown(timestamp, now)
@@ -290,24 +282,24 @@ function formatFooterQuota(
   // dates too, so both limits plus a stale marker always fit the host contract.
   let compactTime = countdown?.split(' ')[0] ?? null
   if (compactTime?.endsWith('d') && Number.parseInt(compactTime, 10) > 99) compactTime = '>99d'
-  const time = compactTime ? ` ${event}${compactTime === 'now' ? ' ' : ''}${compactTime}` : ''
-  return `${label}${formatRemainingBar(percentRemaining)}${formatCompactPercent(percentRemaining)}${time}`
+  const time = compactTime ? ` · ${compactTime}` : ''
+  return `${label} ${formatCompactPercent(percentRemaining)}${time}`
 }
 
 function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode, now: number): string {
   const { weekly, searchHourly } = snapshot
   const weeklyText = weekly
-    ? formatFooterQuota('Wk', weekly.percentRemaining, weekly.nextRegenAt, 'regen', now)
+    ? formatFooterQuota('Wk', weekly.percentRemaining, weekly.nextRegenAt, now)
     : null
   const searchText = searchHourly
-    ? formatFooterQuota('Search', searchHourly.percentRemaining, searchHourly.renewsAt, 'reset', now)
+    ? formatFooterQuota('Search', searchHourly.percentRemaining, searchHourly.renewsAt, now)
     : null
 
   if (mode === 'weekly' && weeklyText) {
-    return `Synthetic left ${weeklyText}`
+    return `Synthetic ${weeklyText}`
   }
   if (mode === 'search' && searchText) {
-    return `Synthetic left ${searchText}`
+    return `Synthetic ${searchText}`
   }
 
   // Default ('both') or fallback if the chosen quota isn't present on this plan.
@@ -318,7 +310,7 @@ function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode, now: numb
   if (searchText) {
     parts.push(searchText)
   }
-  return parts.length > 0 ? `Synthetic left ${parts.join(' ')}` : 'Synthetic OK'
+  return parts.length > 0 ? `Synthetic ${parts.join(' | ')}` : 'Synthetic OK'
 }
 
 function formatTooltipLines(
@@ -333,8 +325,8 @@ function formatTooltipLines(
     const regenTime = formatCountdown(wk.nextRegenAt, now)
     let regenSuffix = ''
     if (regenTime) {
-      const amount = wk.nextRegenPercent !== null ? `+${wk.nextRegenPercent}% ` : 'regen '
-      regenSuffix = ` (${amount}${regenTime === 'now' ? 'now' : `in ${regenTime}`})`
+      const amount = wk.nextRegenPercent !== null ? ` +${wk.nextRegenPercent}%` : ''
+      regenSuffix = ` · regen${amount} ${regenTime === 'now' ? 'now' : `in ${regenTime}`} (may be partial)`
     }
     const creditsSuffix =
       wk.remainingCredits !== null && wk.maxCredits !== null
@@ -360,7 +352,10 @@ function formatTooltipLines(
   }
 
   lines.push('Click to refresh')
-  return lines.join('\n')
+  // Orca refuses the entire status update when the tooltip exceeds 256 characters.
+  // Keep the footer updating even with credits, free calls and a long stale error.
+  const tooltip = lines.join('\n')
+  return tooltip.length <= 256 ? tooltip : `${tooltip.slice(0, 255)}…`
 }
 
 export function formatStatusBarPresentation(
