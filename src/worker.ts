@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   formatStatusBarPresentation,
   formatSummaryMessage,
+  parseCachedSnapshot,
   parseSettings,
   parseSyntheticQuotas,
   type KeySource,
@@ -34,12 +35,6 @@ function readEnvApiKey(): string | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   return trimmed.length > 0 ? trimmed : null
-}
-
-function isStoredSnapshot(value: unknown): value is QuotaSnapshot {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const candidate = value as Record<string, unknown>
-  return typeof candidate.fetchedAt === 'number' && Number.isFinite(candidate.fetchedAt)
 }
 
 function makeInitialState(settings: PluginSettings): QuotaState {
@@ -296,16 +291,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   // Load any cached snapshot before first live fetch so UI appears immediately.
   try {
-    const cached = await orca.storage.get(STORAGE_LAST_SNAPSHOT)
+    const cached = parseCachedSnapshot(await orca.storage.get(STORAGE_LAST_SNAPSHOT))
     const { key, source } = await resolveApiKey()
     if (key) {
       state = {
         ...state,
         configured: true,
         keySource: source,
-        status: isStoredSnapshot(cached) ? 'ok' : 'loading',
-        snapshot: isStoredSnapshot(cached) ? cached : null,
-        lastCheckedAt: isStoredSnapshot(cached) ? cached.fetchedAt : null
+        status: cached ? 'ok' : 'loading',
+        snapshot: cached,
+        lastCheckedAt: cached?.fetchedAt ?? null
       }
     }
   } catch {

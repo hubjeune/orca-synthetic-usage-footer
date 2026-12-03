@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { parseSyntheticQuotas, type QuotaSnapshot } from './quota'
 import * as main from './worker'
 
 const originalFetch = globalThis.fetch
@@ -53,6 +54,126 @@ async function mountWithRecordedLogger(host: ReturnType<typeof mockHost>) {
 }
 
 const DUMMY_ERROR_CONTENT = 'syn_dummy_private_marker'
+
+const invalidEventsResponse = {
+  planWeeklyLimit: { percentRemaining: 77.2, nextRegenAt: DUMMY_ERROR_CONTENT },
+  search: { hourly: { limit: 250, requests: 3, renewsAt: '0' } },
+  freeToolCalls: { limit: 100, requests: 20, renewsAt: '2026-02-29T22:39:16Z' }
+}
+
+function assertNoInvalidEvents(snapshot: QuotaSnapshot | null): void {
+  assert.ok(snapshot)
+  assert.equal(snapshot.weekly!.percentRemaining, 77.2)
+  assert.equal(snapshot.searchHourly!.percentRemaining, 98.8)
+  assert.equal(snapshot.weekly!.nextRegenAt, null)
+  assert.equal(snapshot.searchHourly!.renewsAt, null)
+  assert.equal(snapshot.freeToolCalls!.renewsAt, null)
+}
+
+test('removes invalid event data before successful quotas are cached or published', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+  stubFetch(() => new Response(JSON.stringify(invalidEventsResponse), { status: 200 }))
+  const host = mockHost({ secrets: { apiKey: DUMMY_ERROR_CONTENT } })
+  const { worker, logArguments } = await mountWithRecordedLogger(host)
+  const activated = await worker.request('quota.getState')
+  const summary = await worker.command('synthetic.refresh')
+  const refreshed = await worker.request('quota.refresh')
+  assert.equal(activated.status, 'ok')
+  assert.equal(refreshed.status, 'ok')
+  assertNoInvalidEvents(activated.snapshot)
+  assertNoInvalidEvents(refreshed.snapshot)
+  const writes = host.callsOf('storage.set') as { key: string; value: QuotaSnapshot }[]
+  assert.equal(writes.length, 3)
+  for (const write of writes) assertNoInvalidEvents(write.value)
+  for (const post of worker.posts) {
+    const snapshot = (post.payload as { snapshot: QuotaSnapshot | null }).snapshot
+    if (snapshot) assertNoInvalidEvents(snapshot)
+  }
+  const updates = host.callsOf('statusBar.update') as { text: string; tooltip: string }[]
+  assert.equal(updates[updates.length - 1].text, 'Synthetic Wk 77% | Search 99%')
+  assert.equal(/regen|reset|now/.test(String(summary)), false)
+  assert.equal(/regen|reset|now/.test(updates[updates.length - 1].tooltip), false)
+  assert.equal(JSON.stringify({ activated, refreshed, summary, writes, posts: worker.posts, updates, logArguments })
+    .includes(DUMMY_ERROR_CONTENT), false)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('normalizes legacy cached events before a failed refresh exposes them to panels', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+  const cached: QuotaSnapshot = {
+    fetchedAt: NOW - 60_000,
+    weekly: {
+      source: 'weeklyTokenLimit', percentRemaining: 77.2, nextRegenAt: DUMMY_ERROR_CONTENT,
+      nextRegenPercent: 2, remainingCredits: 7720, maxCredits: 10000
+    },
+    searchHourly: { used: 3, remaining: 247, limit: 250, percentRemaining: 98.8, renewsAt: '0' },
+    freeToolCalls: { used: 20, remaining: 80, limit: 100, percentRemaining: 80, renewsAt: '2026-02-29T22:39:16Z' }
+  }
+  let failing = true
+  stubFetch(() => failing
+    ? new Response(DUMMY_ERROR_CONTENT, { status: 503 })
+    : new Response(JSON.stringify(invalidEventsResponse), { status: 200 }))
+  const host = mockHost({ secrets: { apiKey: DUMMY_ERROR_CONTENT }, storage: { lastSnapshot: cached } })
+  const { worker, logArguments } = await mountWithRecordedLogger(host)
+  const activated = await worker.request('quota.getState')
+  const summary = await worker.command('synthetic.refresh')
+  const refreshed = await worker.request('quota.refresh')
+  assert.equal(activated.status, 'error')
+  assert.equal(activated.snapshot!.fetchedAt, NOW - 60_000)
+  assert.equal(activated.snapshot!.weekly!.source, 'weeklyTokenLimit')
+  assertNoInvalidEvents(activated.snapshot)
+  assertNoInvalidEvents(refreshed.snapshot)
+  const updates = host.callsOf('statusBar.update') as { text: string; tooltip: string }[]
+  assert.equal(updates[0].text, 'Synthetic Wk 77% | Search 99%')
+  assert.equal(updates[updates.length - 1].text, 'Synthetic Wk 77% | Search 99% !')
+  assert.equal(/regen|reset|now/.test(updates[updates.length - 1].tooltip), false)
+  failing = false
+  const recovered = await worker.request('quota.refresh')
+  assert.equal(recovered.status, 'ok')
+  assertNoInvalidEvents(recovered.snapshot)
+  const writes = host.callsOf('storage.set') as { value: QuotaSnapshot }[]
+  assert.equal(writes.length, 1)
+  assertNoInvalidEvents(writes[0].value)
+  for (const post of worker.posts) assertNoInvalidEvents((post.payload as { snapshot: QuotaSnapshot }).snapshot)
+  assert.equal(JSON.stringify({ activated, refreshed, recovered, summary, writes, posts: worker.posts, updates, logArguments })
+    .includes(DUMMY_ERROR_CONTENT), false)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('preserves valid offset and fractional event instants from live responses and caches', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+  const raw = {
+    planWeeklyLimit: { percentRemaining: 77.2, nextRegenAt: '2026-12-03T04:09:16.288+05:30', nextRegenPercent: 2 },
+    search: { hourly: { limit: 250, requests: 3, renewsAt: '2026-12-02T18:36:00.123456789-05:00' } }
+  }
+  for (const fromCache of [false, true]) {
+    const cached = parseSyntheticQuotas(raw, NOW - 60_000)
+    stubFetch(() => fromCache ? new Response('Unavailable', { status: 503 }) : new Response(JSON.stringify(raw)))
+    const host = mockHost({
+      secrets: { apiKey: 'syn_dummy_valid_events' },
+      storage: fromCache ? { lastSnapshot: cached } : {}
+    })
+    const worker = await mountWorker(main, { host })
+    const state = await worker.request('quota.getState')
+    assert.equal(state.snapshot!.weekly!.nextRegenAt, raw.planWeeklyLimit.nextRegenAt)
+    assert.equal(state.snapshot!.searchHourly!.renewsAt, raw.search.hourly.renewsAt)
+    const updates = host.callsOf('statusBar.update') as { text: string; tooltip: string }[]
+    const latest = updates[updates.length - 1]
+    assert.equal(latest.text, `Synthetic Wk 77% · 3m | Search 99% · 1h${fromCache ? ' !' : ''}`)
+    assert.match(latest.tooltip, /regen \+2% in 3m \(may be partial\)/)
+    assert.match(latest.tooltip, /98\.8% left.*resets in 1h/)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  }
+})
 
 for (const scenario of [
   {

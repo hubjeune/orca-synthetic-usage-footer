@@ -81,6 +81,26 @@ function asNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+/** Full zoned API date-times, e.g. https://dev.synthetic.new/docs/synthetic/quotas.
+ * Keep valid offsets and fractional precision; reject legacy Date.parse spellings
+ * and calendar/clock overflow before JavaScript can normalize them. */
+export function normalizeEventTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match || match[0] !== value) return null
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, zone] = match
+  const year = Number(yearText)
+  const month = Number(monthText)
+  const day = Number(dayText)
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth[month - 1] ||
+      Number(hourText) > 23 || Number(minuteText) > 59 || Number(secondText) > 59) return null
+  if (zone.toUpperCase() !== 'Z' && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4)) > 59)) return null
+  const timestamp = value.toUpperCase()
+  return Number.isFinite(Date.parse(timestamp)) ? timestamp : null
+}
+
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.max(0, Math.min(100, value))
@@ -154,7 +174,7 @@ function parseCounter(obj: unknown): CounterQuota | null {
     remaining,
     limit: safeLimit,
     percentRemaining,
-    renewsAt: asNonEmptyString(obj.renewsAt)
+    renewsAt: normalizeEventTimestamp(obj.renewsAt)
   }
 }
 
@@ -166,7 +186,7 @@ function parseWeekly(raw: Record<string, unknown>): WeeklyQuota | null {
       return {
         source: 'planWeeklyLimit',
         percentRemaining: clampPercent(pct),
-        nextRegenAt: asNonEmptyString(w.nextRegenAt),
+        nextRegenAt: normalizeEventTimestamp(w.nextRegenAt),
         nextRegenPercent: asFiniteNumber(w.nextRegenPercent),
         remainingCredits: asFiniteNumber(w.remainingCredits),
         maxCredits: asFiniteNumber(w.maxCredits)
@@ -186,7 +206,7 @@ function parseWeekly(raw: Record<string, unknown>): WeeklyQuota | null {
       return {
         source: 'weeklyTokenLimit',
         percentRemaining: clampPercent(pct),
-        nextRegenAt: asNonEmptyString(w.nextRegenAt),
+        nextRegenAt: normalizeEventTimestamp(w.nextRegenAt),
         nextRegenPercent: asFiniteNumber(w.nextRegenPercent),
         remainingCredits,
         maxCredits
@@ -218,6 +238,27 @@ export function parseSyntheticQuotas(raw: unknown, now = Date.now()): QuotaSnaps
   }
 }
 
+/** Rebuild legacy persisted snapshots through the same boundary as live quotas. */
+export function parseCachedSnapshot(value: unknown): QuotaSnapshot | null {
+  if (!isRecord(value)) return null
+  const fetchedAt = asFiniteNumber(value.fetchedAt)
+  if (fetchedAt === null) return null
+  const weekly = isRecord(value.weekly) ? value.weekly : null
+  const counter = (raw: unknown): unknown => isRecord(raw)
+    ? { limit: raw.limit, requests: raw.used, renewsAt: raw.renewsAt }
+    : null
+  try {
+    return parseSyntheticQuotas({
+      planWeeklyLimit: weekly?.source === 'planWeeklyLimit' ? weekly : null,
+      weeklyTokenLimit: weekly?.source === 'weeklyTokenLimit' ? weekly : null,
+      search: { hourly: counter(value.searchHourly) },
+      freeToolCalls: counter(value.freeToolCalls)
+    }, fetchedAt)
+  } catch {
+    return null
+  }
+}
+
 export function formatCompactPercent(percent: number): string {
   const clamped = clampPercent(percent)
   if (clamped > 0 && clamped < 1) {
@@ -235,8 +276,9 @@ export function formatDetailedPercent(percent: number): string {
 }
 
 export function formatCountdown(isoTimestamp: string | null, now = Date.now()): string | null {
-  if (!isoTimestamp) return null
-  const targetMs = Date.parse(isoTimestamp)
+  const timestamp = normalizeEventTimestamp(isoTimestamp)
+  if (!timestamp) return null
+  const targetMs = Date.parse(timestamp)
   if (!Number.isFinite(targetMs)) return null
   const diffMs = targetMs - now
   if (diffMs <= 0) return 'now'

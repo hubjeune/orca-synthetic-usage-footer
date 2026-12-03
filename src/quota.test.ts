@@ -92,6 +92,68 @@ describe('parseSyntheticQuotas', () => {
     assert.equal(snapshot.freeToolCalls.remaining, 80)
   })
 
+  test('drops invalid event fields without losing otherwise valid quota values or inventing countdowns', () => {
+    const invalid = [
+      null, undefined, 0, '0', '1700000000000', '', ' ', 'syn_dummy_timestamp_marker',
+      '2026', '2026-12-02', '12/02/2026', 'Wed, 02 Dec 2026 22:39:16 GMT',
+      '2026-12-02T22:39:16', '2026-12-02T22:39Z', '2026-12-02 22:39:16Z',
+      '2026-12-02T22:39:16.Z', '2026-12-02T22:39:16.000Z\n', ' 2026-12-02T22:39:16Z',
+      '2026-12-02T22:39:16Z syn_dummy_timestamp_marker',
+      '2026-02-29T22:39:16Z', '1900-02-29T22:39:16Z', '2026-04-31T22:39:16Z',
+      '2026-00-02T22:39:16Z', '2026-13-02T22:39:16Z', '2026-12-00T22:39:16Z',
+      '2026-12-32T22:39:16Z', '2026-12-02T24:00:00Z', '2026-12-02T22:60:00Z',
+      '2026-12-02T22:39:61Z', '2026-12-02T22:39:16+24:00', '2026-12-02T22:39:16-01:60',
+      '2026-12-02T22:39:16+0100', {}, ['2026-12-02T22:39:16Z']
+    ]
+    for (const event of invalid) {
+      for (const source of ['planWeeklyLimit', 'weeklyTokenLimit']) {
+        const snapshot = parseSyntheticQuotas({
+          [source]: { percentRemaining: 77.2, nextRegenAt: event },
+          search: { hourly: { limit: 250, requests: 3, renewsAt: event } },
+          freeToolCalls: { limit: 100, requests: 20, renewsAt: event }
+        }, NOW)
+        assert.equal(snapshot.weekly!.percentRemaining, 77.2)
+        assert.equal(snapshot.searchHourly!.percentRemaining, 98.8)
+        assert.equal(snapshot.weekly!.nextRegenAt, null)
+        assert.equal(snapshot.searchHourly!.renewsAt, null)
+        assert.equal(snapshot.freeToolCalls!.renewsAt, null)
+        assert.equal(JSON.stringify(snapshot).includes('syn_dummy_timestamp_marker'), false)
+        const presentation = formatStatusBarPresentation({
+          configured: true, keySource: 'secret', status: 'ok', snapshot,
+          error: null, errorKind: null, lastCheckedAt: NOW, settings: DEFAULT_SETTINGS
+        }, NOW)
+        assert.equal(presentation.text, 'Synthetic Wk 77% | Search 99%')
+        assert.equal(/regen|reset|now/.test(presentation.tooltip), false)
+        if (typeof event === 'string') assert.equal(formatCountdown(event, NOW), null)
+      }
+    }
+  })
+
+  test('retains valid zoned API instants with offsets, fractional precision and real calendar dates', () => {
+    for (const [event, normalized, countdown] of [
+      ['2026-12-02T22:39:16Z', '2026-12-02T22:39:16Z', '3m'],
+      ['2026-12-02T22:39:16.1Z', '2026-12-02T22:39:16.1Z', '3m'],
+      ['2026-12-02T22:39:16.123456789Z', '2026-12-02T22:39:16.123456789Z', '3m'],
+      ['2026-12-03T04:09:16.288+05:30', '2026-12-03T04:09:16.288+05:30', '3m'],
+      ['2026-12-02T18:36:00.123456-05:00', '2026-12-02T18:36:00.123456-05:00', '1h'],
+      ['2026-12-02t22:39:16.000z', '2026-12-02T22:39:16.000Z', '3m'],
+      ['2026-12-02T22:36:30+00:00', '2026-12-02T22:36:30+00:00', '<1m'],
+      ['2025-09-21T14:36:14.288Z', '2025-09-21T14:36:14.288Z', 'now'],
+      ['2000-02-29T12:00:00Z', '2000-02-29T12:00:00Z', 'now'],
+      ['2024-02-29T12:00:00Z', '2024-02-29T12:00:00Z', 'now']
+    ]) {
+      const snapshot = parseSyntheticQuotas({
+        planWeeklyLimit: { percentRemaining: 77.2, nextRegenAt: event },
+        search: { hourly: { limit: 250, requests: 3, renewsAt: event } },
+        freeToolCalls: { limit: 100, requests: 20, renewsAt: event }
+      }, NOW)
+      assert.equal(snapshot.weekly!.nextRegenAt, normalized)
+      assert.equal(snapshot.searchHourly!.renewsAt, normalized)
+      assert.equal(snapshot.freeToolCalls!.renewsAt, normalized)
+      assert.equal(formatCountdown(snapshot.weekly!.nextRegenAt, NOW), countdown)
+    }
+  })
+
   test('throws when a response only carries the retired five-hour limit', () => {
     assert.throws(
       () => parseSyntheticQuotas({ subscription: { limit: 500, requests: 1 } }, NOW),
