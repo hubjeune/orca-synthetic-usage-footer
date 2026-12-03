@@ -14,6 +14,8 @@ Source: [github.com/hubjeune/synthetic-usage](https://github.com/hubjeune/synthe
 - **Right-sidebar panel**: View progress bars for the weekly and search limits and save your Synthetic API key securely in your OS keyring via Orca's encrypted `secrets` store.
 - **Configurable settings**: Customize the footer bar format (`both`, `weekly`, `search`), polling interval, warning/danger thresholds, and API base URL in **Settings → Plugins → Synthetic Usage for Orca**.
 
+Tooltips stay within Orca's 256-character limit in every state. Quota percentages, regeneration/reset timing, the partial-regeneration note and a concise stale-data reason take priority; credit counts, request counts and free-tool-call details appear when space permits. Request failures use safe authentication, timeout, network, HTTP or invalid-response messages instead of forwarding exception text or response bodies to the UI or logs.
+
 The retired Synthetic five-hour limit is no longer parsed, displayed, or configurable.
 
 ## Where the limits appear

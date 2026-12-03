@@ -322,6 +322,61 @@ describe('formatStatusBarPresentation & tones', () => {
     assert.equal(formatStatusBarPresentation({ ...state, status: 'loading', snapshot: null }, NOW).text, 'Synthetic …')
   })
 
+  test('bounds every uncached error tooltip while retaining its action guidance', () => {
+    for (const errorKind of ['auth', 'rate_limit', 'network', 'http', null] as const) {
+      const state: QuotaState = {
+        ...readyState({ planWeeklyLimit: { percentRemaining: 50 } }),
+        snapshot: null,
+        status: 'error',
+        errorKind,
+        error: 'Long diagnostic '.repeat(30)
+      }
+      const presentation = formatStatusBarPresentation(state, NOW)
+      assert.ok(presentation.tooltip.length <= 256)
+      assert.match(presentation.tooltip, errorKind === 'auth' ? /update your API key\.$/ : /Click to retry\.$/)
+    }
+  })
+
+  test('protects quota timing and stale status before overflowing optional counters', () => {
+    const state = readyState({
+      planWeeklyLimit: {
+        percentRemaining: 77.2,
+        nextRegenAt: '2026-12-05T01:36:00.000Z',
+        nextRegenPercent: 2,
+        remainingCredits: 1e300,
+        maxCredits: Number.MAX_VALUE
+      },
+      search: { hourly: { limit: 2.5e250, requests: 3e248, renewsAt: '2026-12-03T00:41:00.000Z' } },
+      freeToolCalls: { limit: Number.MAX_VALUE, requests: 1e300 }
+    })
+    for (const stale of [false, true]) {
+      const presentation = formatStatusBarPresentation({
+        ...state,
+        status: stale ? 'error' : 'ok',
+        errorKind: stale ? 'http' : null,
+        error: stale ? 'Synthetic API returned HTTP 503' : null
+      }, NOW)
+      assert.equal(presentation.text, `Synthetic Wk 77% · 2d | Search 99% · 2h${stale ? ' !' : ''}`)
+      assert.ok(presentation.tooltip.length <= 256)
+      assert.match(presentation.tooltip, /Weekly: 77\.2% remaining.*regen \+2% in 2d 3h \(may be partial\)/)
+      assert.match(presentation.tooltip, /Search:.*98\.8% left.*resets in 2h 5m/)
+      if (stale) assert.match(presentation.tooltip, /Last refresh failed: Synthetic API returned HTTP 503/)
+      assert.match(presentation.tooltip, /Click to refresh$/)
+      assert.equal(presentation.tooltip.includes('credits'), false)
+    }
+  })
+
+  test('retains optional credits and free calls when they fit after required information', () => {
+    const presentation = formatStatusBarPresentation(readyState({
+      planWeeklyLimit: { percentRemaining: 50, remainingCredits: 500, maxCredits: 1000 },
+      freeToolCalls: { limit: 100, requests: 20 }
+    }), NOW)
+    assert.match(presentation.tooltip, /Weekly: 50% remaining/)
+    assert.match(presentation.tooltip, /500 \/ 1,000 credits/)
+    assert.match(presentation.tooltip, /Free tool calls: 20 \/ 100 used/)
+    assert.ok(presentation.tooltip.length <= 256)
+  })
+
   test('formats unconfigured and auth error states cleanly', () => {
     const unconfigured = formatStatusBarPresentation(
       {

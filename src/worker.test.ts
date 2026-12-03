@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { OrcaWorkerApi } from 'orca/worker'
 import * as main from './worker'
 
 const originalFetch = globalThis.fetch
@@ -35,6 +36,171 @@ function stubFetch(handler: (url: string, init?: RequestInit) => Response | Prom
     return handler(url, init)
   }) as typeof fetch
 }
+
+async function mountWithRecordedLogger(host: ReturnType<typeof mockHost>) {
+  const logArguments: unknown[][] = []
+  const worker = await mountWorker({
+    ...main,
+    default: (orca: OrcaWorkerApi) => main.default({
+      ...orca,
+      log: (...args: unknown[]) => {
+        logArguments.push(args)
+        orca.log(String(args[0]))
+      }
+    })
+  }, { host })
+  return { worker, logArguments }
+}
+
+const DUMMY_ERROR_CONTENT = 'syn_dummy_private_marker'
+
+for (const scenario of [
+  {
+    name: 'native header validation',
+    apiKey: `${DUMMY_ERROR_CONTENT}\r\nbad-header`,
+    fetch: (url: string, init?: RequestInit) => {
+      new Request(url, init)
+      return new Response('{}')
+    },
+    kind: 'auth',
+    message: 'Invalid Synthetic API key format'
+  },
+  {
+    name: 'long network exception on a cold activation and retries',
+    apiKey: DUMMY_ERROR_CONTENT,
+    fetch: () => { throw new TypeError(`${DUMMY_ERROR_CONTENT} ${'private diagnostic '.repeat(30)}`) },
+    kind: 'network',
+    message: 'Network error reaching Synthetic'
+  },
+  {
+    name: 'foreign exception with a forged error kind',
+    apiKey: DUMMY_ERROR_CONTENT,
+    fetch: () => { throw { errorKind: 'auth', message: DUMMY_ERROR_CONTENT, cause: DUMMY_ERROR_CONTENT } },
+    kind: 'network',
+    message: 'Network error reaching Synthetic'
+  },
+  {
+    name: 'JSON parsing of unsafe response content',
+    apiKey: DUMMY_ERROR_CONTENT,
+    fetch: () => new Response(`{"private":"${DUMMY_ERROR_CONTENT}"`, { status: 200 }),
+    kind: 'http',
+    message: 'Invalid response from Synthetic quotas API'
+  },
+  {
+    name: 'unexpected quota response',
+    apiKey: DUMMY_ERROR_CONTENT,
+    fetch: () => new Response(JSON.stringify({ private: DUMMY_ERROR_CONTENT }), { status: 200 }),
+    kind: 'http',
+    message: 'Invalid response from Synthetic quotas API'
+  },
+  ...[401, 403, 429, 503].map((status) => ({
+    name: `HTTP ${status} with unsafe response content`,
+    apiKey: DUMMY_ERROR_CONTENT,
+    fetch: () => new Response(DUMMY_ERROR_CONTENT, { status }),
+    kind: status === 401 || status === 403 ? 'auth' : status === 429 ? 'rate_limit' : 'http',
+    message: status === 401 || status === 403
+      ? `Invalid Synthetic API key (HTTP ${status})`
+      : status === 429 ? 'Synthetic API rate limited (HTTP 429)' : `Synthetic API returned HTTP ${status}`
+  }))
+]) {
+  test(`publishes only safe errors for ${scenario.name}`, async () => {
+    const env = getEnv()
+    savedEnvKey = env?.SYNTHETIC_API_KEY
+    if (env) delete env.SYNTHETIC_API_KEY
+
+    let attempts = 0
+    stubFetch((url, init) => {
+      attempts++
+      return scenario.fetch(url, init)
+    })
+    const host = mockHost({ secrets: { apiKey: scenario.apiKey } })
+    const { worker, logArguments } = await mountWithRecordedLogger(host)
+    const activated = await worker.request('quota.getState')
+    const summary = await worker.command('synthetic.refresh')
+    const refreshed = await worker.request('quota.refresh')
+    for (const state of [activated, refreshed]) {
+      assert.equal(state.status, 'error')
+      assert.equal(state.snapshot, null)
+      assert.equal(state.errorKind, scenario.kind)
+      assert.equal(state.error, scenario.message)
+    }
+    assert.equal(summary, `Synthetic quota refresh failed: ${scenario.message}`)
+    if (scenario.kind !== 'auth' || !scenario.name.includes('header')) assert.equal(attempts, 3)
+    const expectedLog = `Synthetic quota refresh failed (${scenario.kind}): ${scenario.message}`
+    assert.ok(logArguments.length >= 3)
+    for (const args of logArguments) assert.deepEqual(args, [expectedLog])
+    const updates = host.callsOf('statusBar.update') as { tooltip: string }[]
+    assert.ok(updates.length >= 4)
+    for (const update of updates) assert.ok(update.tooltip.length <= 256)
+    for (const post of worker.posts) {
+      const state = post.payload as { error: string | null }
+      if (state.error !== null) assert.equal(state.error, scenario.message)
+    }
+    const outward = JSON.stringify({ activated, refreshed, summary, posts: worker.posts, updates, logArguments })
+    assert.equal(outward.includes(DUMMY_ERROR_CONTENT), false)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+}
+
+test('reports timeouts safely on activation and command retry', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+  const originalSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((callback: () => void, delay?: number) =>
+    originalSetTimeout(callback, delay === 15_000 ? 0 : delay)
+  ) as typeof setTimeout
+  stubFetch((_url, init) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      reject(new DOMException(DUMMY_ERROR_CONTENT, 'AbortError'))
+    }, { once: true })
+  }))
+  try {
+    const host = mockHost({ secrets: { apiKey: DUMMY_ERROR_CONTENT } })
+    const { worker, logArguments } = await mountWithRecordedLogger(host)
+    const summary = await worker.command('synthetic.refresh')
+    const state = await worker.request('quota.getState')
+    assert.equal(state.errorKind, 'network')
+    assert.equal(state.error, 'Request to Synthetic timed out')
+    assert.equal(summary, 'Synthetic quota refresh failed: Request to Synthetic timed out')
+    assert.deepEqual(logArguments, [
+      ['Synthetic quota refresh failed (network): Request to Synthetic timed out'],
+      ['Synthetic quota refresh failed (network): Request to Synthetic timed out']
+    ])
+    assert.equal(JSON.stringify({ state, summary, posts: worker.posts, logArguments }).includes(DUMMY_ERROR_CONTENT), false)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+  }
+})
+
+test('does not forward secret-store or status-update exceptions to logs or panel callers', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+  const fail = () => { throw new Error(DUMMY_ERROR_CONTENT) }
+  const host = mockHost({ results: {
+    'secrets.get': fail,
+    'secrets.set': fail,
+    'secrets.delete': fail,
+    'statusBar.update': fail
+  } })
+  const { worker, logArguments } = await mountWithRecordedLogger(host)
+  await assert.rejects(worker.request('auth.setApiKey', { apiKey: DUMMY_ERROR_CONTENT }),
+    (error) => error instanceof Error && error.message === 'Could not save the Synthetic API key securely.')
+  await assert.rejects(worker.request('auth.clearApiKey'),
+    (error) => error instanceof Error && error.message === 'Could not remove the saved Synthetic API key.')
+  assert.ok(logArguments.length >= 1)
+  for (const args of logArguments) {
+    assert.equal(args.length, 1)
+    assert.ok(args[0] === 'Could not read the saved Synthetic API key.' ||
+      args[0] === 'Could not update the Synthetic status bar.')
+  }
+  assert.equal(JSON.stringify({ logArguments, posts: worker.posts }).includes(DUMMY_ERROR_CONTENT), false)
+  await worker.deactivate()
+})
 
 test('shows unconfigured prompt in status bar when no API key is set', async () => {
   const env = getEnv()
@@ -220,7 +386,7 @@ test('the longest stale footer fits the real host text limit', async () => {
   await worker.deactivate()
 })
 
-test('expanded tooltip details stay within the host limit when a cached refresh fails', async () => {
+test('preserves timing and a safe stale reason when optional quota values overflow the tooltip', async () => {
   const env = getEnv()
   savedEnvKey = env?.SYNTHETIC_API_KEY
   if (env) delete env.SYNTHETIC_API_KEY
@@ -233,11 +399,11 @@ test('expanded tooltip details stay within the host limit when a cached refresh 
         percentRemaining: 77.2,
         nextRegenAt: '2026-12-02T22:39:16.000Z',
         nextRegenPercent: 2,
-        remainingCredits: 7720,
-        maxCredits: 10000
+        remainingCredits: 1e300,
+        maxCredits: Number.MAX_VALUE
       },
-      search: { hourly: { limit: 250, requests: 3, renewsAt: '2026-12-02T23:36:00.000Z' } },
-      freeToolCalls: { limit: 100, requests: 20 }
+      search: { hourly: { limit: 2.5e250, requests: 3e248, renewsAt: '2026-12-02T23:36:00.000Z' } },
+      freeToolCalls: { limit: Number.MAX_VALUE, requests: 1e300 }
     }), { status: 200 })
   })
 
@@ -250,7 +416,9 @@ test('expanded tooltip details stay within the host limit when a cached refresh 
   assert.ok(latest.tooltip.length <= 256)
   assert.match(latest.tooltip, /77\.2% remaining.*regen \+2% in 3m \(may be partial\)/)
   assert.match(latest.tooltip, /98\.8% left.*resets in 1h/)
-  assert.match(latest.tooltip, /Last refresh failed:/)
+  assert.match(latest.tooltip, /Last refresh failed: Synthetic API returned HTTP 503/)
+  assert.match(latest.tooltip, /Click to refresh$/)
+  assert.equal(latest.tooltip.includes('credits'), false)
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -312,7 +480,7 @@ test('ticks footer countdowns without fetching, preserves stale quotas, and disp
     await Promise.resolve()
     assert.equal(fetchCount, 2)
     assert.equal(latest().text, 'Synthetic Wk 50% · now | Search 50% · 56m !')
-    assert.match(latest().tooltip, /Last refresh failed: Offline/)
+    assert.match(latest().tooltip, /Last refresh failed: Network error reaching Synthetic/)
 
     await worker.request('auth.clearApiKey')
     assert.equal(latest().text, 'Synthetic: Set API key')

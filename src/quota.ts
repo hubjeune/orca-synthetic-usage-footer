@@ -313,52 +313,81 @@ function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode, now: numb
   return parts.length > 0 ? `Synthetic ${parts.join(' | ')}` : 'Synthetic OK'
 }
 
+const TOOLTIP_MAX_LENGTH = 256
+
+function limitText(text: string, maxLength: number): string {
+  return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1)}…`
+}
+
+function formatErrorTooltip(message: string, guidance: string): string {
+  return `${limitText(message, TOOLTIP_MAX_LENGTH - guidance.length - 1)}\n${guidance}`
+}
+
 function formatTooltipLines(
   snapshot: QuotaSnapshot,
   now: number,
   staleError: string | null
 ): string {
   const lines: string[] = ['Synthetic Usage Limits']
+  const upgrades: { index: number; text: string }[] = []
+  const optional: string[] = []
 
   if (snapshot.weekly) {
     const wk = snapshot.weekly
     const regenTime = formatCountdown(wk.nextRegenAt, now)
     let regenSuffix = ''
     if (regenTime) {
-      const amount = wk.nextRegenPercent !== null ? ` +${wk.nextRegenPercent}%` : ''
-      regenSuffix = ` · regen${amount} ${regenTime === 'now' ? 'now' : `in ${regenTime}`} (may be partial)`
+      regenSuffix = ` · regen ${regenTime === 'now' ? 'now' : `in ${regenTime}`} (may be partial)`
     }
-    const creditsSuffix =
-      wk.remainingCredits !== null && wk.maxCredits !== null
-        ? ` · ${Math.round(wk.remainingCredits).toLocaleString('en-US')} / ${Math.round(wk.maxCredits).toLocaleString('en-US')} credits`
-        : ''
-    lines.push(`Weekly: ${formatDetailedPercent(wk.percentRemaining)} remaining${creditsSuffix}${regenSuffix}`)
+    const weekly = `Weekly: ${formatDetailedPercent(wk.percentRemaining)} remaining${regenSuffix}`
+    if (regenTime && wk.nextRegenPercent !== null) {
+      upgrades.push({ index: lines.length, text: weekly.replace(' · regen ', ` · regen +${wk.nextRegenPercent}% `) })
+    }
+    lines.push(weekly)
+    if (wk.remainingCredits !== null && wk.maxCredits !== null) {
+      optional.push(`Weekly: ${Math.round(wk.remainingCredits).toLocaleString('en-US')} / ${Math.round(wk.maxCredits).toLocaleString('en-US')} credits`)
+    }
   }
 
   if (snapshot.searchHourly) {
     const s = snapshot.searchHourly
     const renew = formatCountdown(s.renewsAt, now)
     const renewSuffix = renew ? ` · resets ${renew === 'now' ? 'now' : `in ${renew}`}` : ''
-    lines.push(`Search: ${Math.round(s.used)} / ${Math.round(s.limit)} used (${formatDetailedPercent(s.percentRemaining)} left)${renewSuffix}`)
+    const percent = `${formatDetailedPercent(s.percentRemaining)} left`
+    upgrades.push({
+      index: lines.length,
+      text: `Search: ${Math.round(s.used)} / ${Math.round(s.limit)} used (${percent})${renewSuffix}`
+    })
+    lines.push(`Search: ${percent}${renewSuffix}`)
   }
 
   if (snapshot.freeToolCalls) {
     const f = snapshot.freeToolCalls
-    lines.push(`Free tool calls: ${Math.round(f.used)} / ${Math.round(f.limit)} used`)
+    optional.push(`Free tool calls: ${Math.round(f.used)} / ${Math.round(f.limit)} used`)
   }
 
   if (staleError) {
-    lines.push(`Last refresh failed: ${staleError}`)
+    // Worker failures are fixed safe messages; reserve a concise reason even if
+    // a caller supplies a longer one, before considering optional quota counters.
+    lines.push(`Last refresh failed: ${limitText(staleError, 64)}`)
   }
 
   lines.push('Click to refresh')
-  // Orca refuses the entire status update when the tooltip exceeds 256 characters.
-  // Keep the footer updating even with credits, free calls and a long stale error.
-  const tooltip = lines.join('\n')
-  return tooltip.length <= 256 ? tooltip : `${tooltip.slice(0, 255)}…`
+  // Percentages, event timing/partial regeneration, stale status and the action
+  // already have their space. Never slice them away to accommodate large numbers.
+  for (const { index, text } of upgrades) {
+    const previous = lines[index]
+    lines[index] = text
+    if (lines.join('\n').length > TOOLTIP_MAX_LENGTH) lines[index] = previous
+  }
+  for (const detail of optional) {
+    const candidate = [...lines.slice(0, -1), detail, lines[lines.length - 1]]
+    if (candidate.join('\n').length <= TOOLTIP_MAX_LENGTH) lines.splice(lines.length - 1, 0, detail)
+  }
+  return lines.join('\n')
 }
 
-export function formatStatusBarPresentation(
+function makeStatusBarPresentation(
   state: QuotaState,
   now = Date.now()
 ): StatusBarPresentation {
@@ -388,7 +417,7 @@ export function formatStatusBarPresentation(
       text: 'Synthetic: Invalid key',
       icon: 'error',
       tone: 'danger',
-      tooltip: `${state.error ?? 'Authentication failed.'}\nOpen the Synthetic Usage panel to update your API key.`,
+      tooltip: formatErrorTooltip(state.error ?? 'Authentication failed.', 'Open the Synthetic Usage panel to update your API key.'),
       visible: true
     }
   }
@@ -421,9 +450,15 @@ export function formatStatusBarPresentation(
     text: shortError,
     icon: state.errorKind === 'network' || state.errorKind === 'rate_limit' ? 'warning' : 'error',
     tone: state.errorKind === 'network' || state.errorKind === 'rate_limit' ? 'warning' : 'danger',
-    tooltip: `${state.error ?? 'Failed to fetch Synthetic quotas.'}\nClick to retry.`,
+    tooltip: formatErrorTooltip(state.error ?? 'Failed to fetch Synthetic quotas.', 'Click to retry.'),
     visible: true
   }
+}
+
+export function formatStatusBarPresentation(state: QuotaState, now = Date.now()): StatusBarPresentation {
+  const presentation = makeStatusBarPresentation(state, now)
+  // Enforce Orca's limit at the public boundary for every state, not just snapshots.
+  return { ...presentation, tooltip: limitText(presentation.tooltip, TOOLTIP_MAX_LENGTH) }
 }
 
 export function formatSummaryMessage(state: QuotaState, now = Date.now()): string {

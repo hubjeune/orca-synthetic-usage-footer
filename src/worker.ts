@@ -18,6 +18,14 @@ const STORAGE_LAST_SNAPSHOT = 'lastSnapshot'
 const REQUEST_TIMEOUT_MS = 15_000
 const FOOTER_TICK_MS = 60_000
 
+// Only locally constructed failures may cross the worker's error boundary.
+// Fetch/header/JSON exceptions can contain the Authorization value or response body.
+class QuotaFetchError extends Error {
+  constructor(readonly errorKind: NonNullable<QuotaState['errorKind']>, message: string) {
+    super(message)
+  }
+}
+
 function readEnvApiKey(): string | null {
   const proc = (
     globalThis as { process?: { env?: Record<string, string | undefined> } }
@@ -82,8 +90,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       if (typeof saved === 'string' && saved.trim().length > 0) {
         return { key: saved.trim(), source: 'secret' }
       }
-    } catch (error) {
-      orca.log(`Could not read Synthetic API key secret: ${String(error)}`)
+    } catch {
+      orca.log('Could not read the saved Synthetic API key.')
     }
 
     const envKey = readEnvApiKey()
@@ -103,10 +111,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         id: STATUS_BAR_ID,
         ...presentation
       })
-    } catch (error) {
+    } catch {
       if (!statusBarUnavailableLogged) {
         statusBarUnavailableLogged = true
-        orca.log(`statusBar.update failed: ${String(error)}`)
+        orca.log('Could not update the Synthetic status bar.')
       }
     }
   }
@@ -136,51 +144,48 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
     try {
-      const response = await fetch(`${baseUrl}/v2/quotas`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          Accept: 'application/json'
-        },
-        signal: controller.signal
-      })
+      const headers = { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }
+      try {
+        // Validate without forwarding the native exception, which can echo the key.
+        new Headers(headers)
+      } catch {
+        throw new QuotaFetchError('auth', 'Invalid Synthetic API key format')
+      }
+
+      let response: Response
+      try {
+        response = await fetch(`${baseUrl}/v2/quotas`, {
+          method: 'GET',
+          headers,
+          signal: controller.signal
+        })
+      } catch {
+        throw new QuotaFetchError('network', controller.signal.aborted
+          ? 'Request to Synthetic timed out'
+          : 'Network error reaching Synthetic')
+      }
 
       if (response.status === 401 || response.status === 403) {
-        const err = new Error(`Invalid Synthetic API key (HTTP ${response.status})`) as Error & {
-          errorKind?: QuotaState['errorKind']
-        }
-        err.errorKind = 'auth'
-        throw err
+        throw new QuotaFetchError('auth', `Invalid Synthetic API key (HTTP ${response.status})`)
       }
 
       if (response.status === 429) {
-        const err = new Error('Synthetic API rate limited (HTTP 429)') as Error & {
-          errorKind?: QuotaState['errorKind']
-        }
-        err.errorKind = 'rate_limit'
-        throw err
+        throw new QuotaFetchError('rate_limit', 'Synthetic API rate limited (HTTP 429)')
       }
 
       if (!response.ok) {
-        const err = new Error(`Synthetic API returned HTTP ${response.status}`) as Error & {
-          errorKind?: QuotaState['errorKind']
-        }
-        err.errorKind = 'http'
-        throw err
+        throw new QuotaFetchError('http', `Synthetic API returned HTTP ${response.status}`)
       }
 
-      const payload: unknown = await response.json()
-      return parseSyntheticQuotas(payload, Date.now())
-    } catch (error) {
-      const typed = error as Error & { errorKind?: QuotaState['errorKind']; name?: string }
-      if (typed.errorKind) throw typed
-      const networkErr = new Error(
-        typed.name === 'AbortError'
-          ? 'Request to Synthetic timed out'
-          : typed.message || 'Network error reaching Synthetic'
-      ) as Error & { errorKind?: QuotaState['errorKind'] }
-      networkErr.errorKind = 'network'
-      throw networkErr
+      try {
+        const payload: unknown = await response.json()
+        return parseSyntheticQuotas(payload, Date.now())
+      } catch {
+        if (controller.signal.aborted) {
+          throw new QuotaFetchError('network', 'Request to Synthetic timed out')
+        }
+        throw new QuotaFetchError('http', 'Invalid response from Synthetic quotas API')
+      }
     } finally {
       clearTimeout(timeout)
       if (signal) {
@@ -244,9 +249,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         }
       } catch (error) {
         if (disposed) return state
-        const typed = error as Error & { errorKind?: QuotaState['errorKind'] }
-        const message = typed.message || 'Failed to fetch Synthetic quotas'
-        const errorKind = typed.errorKind ?? 'http'
+        const failure = error instanceof QuotaFetchError
+          ? error
+          : new QuotaFetchError('http', 'Failed to fetch Synthetic quotas')
+        const { message, errorKind } = failure
         orca.log(`Synthetic quota refresh failed (${errorKind}): ${message}`)
         state = {
           ...state,
@@ -317,7 +323,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         err.code = 'invalid_params'
         throw err
       }
-      await orca.secrets.set(SECRET_API_KEY, trimmed)
+      try {
+        await orca.secrets.set(SECRET_API_KEY, trimmed)
+      } catch {
+        throw new Error('Could not save the Synthetic API key securely.')
+      }
       state = {
         ...state,
         configured: true,
@@ -335,7 +345,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return refresh()
     }),
     orca.panels.handle('auth.clearApiKey', async () => {
-      await orca.secrets.delete(SECRET_API_KEY)
+      try {
+        await orca.secrets.delete(SECRET_API_KEY)
+      } catch {
+        throw new Error('Could not remove the saved Synthetic API key.')
+      }
       try {
         await orca.storage.delete(STORAGE_LAST_SNAPSHOT)
       } catch {
