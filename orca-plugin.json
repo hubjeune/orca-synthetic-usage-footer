@@ -2,11 +2,11 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "id": "synthetic-usage",
-  "name": "Synthetic Usage for Orca",
+  "name": "orca-synthetic-usage-footer",
   "version": "0.1.0",
   "description": "Displays Synthetic (synthetic.new) weekly and search API usage limits in Orca's footer status bar.",
   "license": "MIT",
-  "repository": "https://github.com/hubjeune/synthetic-usage",
+  "repository": "https://github.com/hubjeune/orca-synthetic-usage-footer",
   "homepage": "https://synthetic.new",
   "engines": {
     "orca": ">=1.4.248"
@@ -28,13 +28,13 @@
     "commands": [
       {
         "id": "synthetic.refresh",
-        "title": "Refresh Synthetic Usage"
+        "title": "Refresh orca-synthetic-usage-footer"
       }
     ],
     "panels": [
       {
         "id": "usage",
-        "title": "Synthetic Usage",
+        "title": "orca-synthetic-usage-footer",
         "icon": "gauge",
         "entry": "src/panel.tsx",
         "ui": "components"
