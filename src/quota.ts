@@ -439,7 +439,7 @@ function makeStatusBarPresentation(
       icon: 'gauge',
       tone: 'neutral',
       tooltip:
-        'Synthetic API key not configured.\nOpen the Synthetic Usage panel in the right sidebar to save your key.',
+        'Synthetic API key not configured.\nOpen the orca-synthetic-usage-footer panel in the right sidebar to save your key.',
       visible: true
     }
   }
@@ -459,7 +459,7 @@ function makeStatusBarPresentation(
       text: 'Synthetic: Invalid key',
       icon: 'error',
       tone: 'danger',
-      tooltip: formatErrorTooltip(state.error ?? 'Authentication failed.', 'Open the Synthetic Usage panel to update your API key.'),
+      tooltip: formatErrorTooltip(state.error ?? 'Authentication failed.', 'Open the orca-synthetic-usage-footer panel to update your API key.'),
       visible: true
     }
   }
@@ -505,7 +505,7 @@ export function formatStatusBarPresentation(state: QuotaState, now = Date.now())
 
 export function formatSummaryMessage(state: QuotaState, now = Date.now()): string {
   if (!state.configured) {
-    return 'Synthetic API key not configured. Open the Synthetic Usage panel in the right sidebar to add your key.'
+    return 'Synthetic API key not configured. Open the orca-synthetic-usage-footer panel in the right sidebar to add your key.'
   }
   if (state.status === 'error') {
     return `Synthetic quota refresh failed: ${state.error ?? 'Unknown error'}`

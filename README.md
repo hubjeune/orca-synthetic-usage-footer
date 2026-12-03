@@ -1,18 +1,18 @@
-# Synthetic Usage for Orca
+# orca-synthetic-usage-footer
 
 An Orca plugin that polls the [Synthetic](https://synthetic.new) quota endpoint (`GET https://api.synthetic.new/v2/quotas`) and displays your live weekly and search usage limits in Orca, alongside a detailed right-sidebar panel.
 
 Quota checks to `/v2/quotas` do not count against your Synthetic usage limits.
 
-Source: [github.com/hubjeune/synthetic-usage](https://github.com/hubjeune/synthetic-usage)
+Source: [github.com/hubjeune/orca-synthetic-usage-footer](https://github.com/hubjeune/orca-synthetic-usage-footer)
 
 ## Features
 
 - **Footer status bar indicator**: Shows percentages of quota **remaining** with short event countdowns (e.g. `Synthetic Wk 77% · 3m | Search 99% · 1h`), with automatic warning/danger tone highlighting as limits get low. Weekly-only and search-only modes show `Synthetic Wk 77% · 3m` and `Synthetic Search 99% · 1h`.
 - **Hover tooltip**: Explains remaining percentages, the weekly regeneration (which may be partial), and the hourly search reset, with fuller countdowns and free tool calls when present.
-- **Click to refresh**: Clicking the status bar item (or running **Refresh Synthetic Usage** from the command palette) fetches fresh quotas immediately.
+- **Click to refresh**: Clicking the status bar item (or running **Refresh orca-synthetic-usage-footer** from the command palette) fetches fresh quotas immediately.
 - **Right-sidebar panel**: View progress bars for the weekly and search limits and save your Synthetic API key securely in your OS keyring via Orca's encrypted `secrets` store.
-- **Configurable settings**: Customize the footer bar format (`both`, `weekly`, `search`), polling interval, warning/danger thresholds, and API base URL in **Settings → Plugins → Synthetic Usage for Orca**.
+- **Configurable settings**: Customize the footer bar format (`both`, `weekly`, `search`), polling interval, warning/danger thresholds, and API base URL in **Settings → Plugins → orca-synthetic-usage-footer**.
 
 Tooltips stay within Orca's 256-character limit in every state. Quota percentages, regeneration/reset timing, the partial-regeneration note and a concise stale-data reason take priority; credit counts, request counts and free-tool-call details appear when space permits. Request failures use safe authentication, timeout, network, HTTP or invalid-response messages instead of forwarding exception text or response bodies to the UI or logs.
 
@@ -35,7 +35,7 @@ Orca 1.4.287 does not support a plugin-specific footer right-click menu, a worke
 Install directly in Orca from GitHub:
 
 ```sh
-orca plugin install hubjeune/synthetic-usage
+orca plugin install hubjeune/orca-synthetic-usage-footer
 ```
 
 Or load this folder locally as a development plugin:
@@ -46,7 +46,9 @@ orca plugin dev load .
 
 Orca prints the capabilities and an `--approve <fingerprint>` command — re-run with that flag to approve and start the plugin.
 
-Then open the **Synthetic Usage** panel in Orca's right sidebar (gauge icon) and paste your Synthetic API key. It is stored encrypted in your OS keyring via Orca secrets and the status bar updates immediately.
+Then open the **orca-synthetic-usage-footer** panel in Orca's right sidebar (gauge icon) and paste your Synthetic API key. It is stored encrypted in your OS keyring via Orca secrets and the status bar updates immediately.
+
+The manifest ID remains `synthetic-usage` (local development key: `local.synthetic-usage`) so existing API keys, settings and stored data are retained across the rename.
 
 ## Development
 
