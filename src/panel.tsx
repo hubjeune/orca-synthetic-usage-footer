@@ -285,7 +285,7 @@ export default function SyntheticUsagePanel() {
     return (
       <Stack gap="md">
         <Row justify="between" align="center">
-          <Heading level={2}>orca-synthetic-usage-footer</Heading>
+          <Heading level={2}>Synthetic usage</Heading>
           <Spinner label="Loading Synthetic usage" labelHidden />
         </Row>
         <Text muted size="sm">
@@ -313,7 +313,7 @@ export default function SyntheticUsagePanel() {
     <Stack gap="md">
       <Row justify="between" align="center" gap="xs">
         <Row gap="xs" align="center">
-          <Heading level={2}>orca-synthetic-usage-footer</Heading>
+          <Heading level={2}>Synthetic usage</Heading>
           <Badge tone={badge.tone}>{badge.label}</Badge>
         </Row>
         <IconButton

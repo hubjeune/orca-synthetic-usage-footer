@@ -34,7 +34,7 @@
     "panels": [
       {
         "id": "usage",
-        "title": "orca-synthetic-usage-footer",
+        "title": "Synthetic usage",
         "icon": "gauge",
         "entry": "src/panel.tsx",
         "ui": "components"

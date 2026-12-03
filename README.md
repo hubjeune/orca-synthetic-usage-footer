@@ -46,7 +46,7 @@ orca plugin dev load .
 
 Orca prints the capabilities and an `--approve <fingerprint>` command — re-run with that flag to approve and start the plugin.
 
-Then open the **orca-synthetic-usage-footer** panel in Orca's right sidebar (gauge icon) and paste your Synthetic API key. It is stored encrypted in your OS keyring via Orca secrets and the status bar updates immediately.
+Then open the **Synthetic usage** panel in Orca's right sidebar (gauge icon) and paste your Synthetic API key. It is stored encrypted in your OS keyring via Orca secrets and the status bar updates immediately.
 
 The manifest ID remains `synthetic-usage` (local development key: `local.synthetic-usage`) so existing API keys, settings and stored data are retained across the rename.
 
