@@ -1,7 +1,9 @@
-import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import { afterEach, beforeEach, assert, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from './worker'
 
 const originalFetch = globalThis.fetch
+const originalDateNow = Date.now
+const NOW = Date.parse('2026-12-02T22:36:00.000Z')
 
 function getEnv(): Record<string, string | undefined> | undefined {
   return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
@@ -9,7 +11,13 @@ function getEnv(): Record<string, string | undefined> | undefined {
 
 let savedEnvKey: string | undefined
 
+beforeEach(() => {
+  Date.now = () => NOW
+})
+
 afterEach(() => {
+  main.deactivate()
+  Date.now = originalDateNow
   globalThis.fetch = originalFetch
   const env = getEnv()
   if (env) {
@@ -105,11 +113,13 @@ test('polls /v2/quotas with saved secret and updates status bar + panels', async
   }[]
   const latest = updates[updates.length - 1]
   assert.equal(latest.id, 'quota')
-  assert.equal(latest.text, 'Synthetic Wk 77% · Search 100%')
+  assert.equal(latest.text, 'Synthetic left Wk▰▰▰▰▱77% regen3m Search▰▰▰▰▰100% reset1h')
   assert.equal(latest.tone, 'neutral')
   assert.match(latest.tooltip, /Weekly: 77\.2% remaining/)
   assert.match(latest.tooltip, /Search: 0 \/ 250 used \(100% left\)/)
   assert.equal(/5h|5-hour|five-hour/i.test(latest.tooltip), false)
+  assert.deepEqual(Object.keys(latest).sort(), ['icon', 'id', 'text', 'tone', 'tooltip', 'visible'])
+  assert.equal(JSON.stringify(latest).includes('syn_test_secret_123'), false)
 
   assert.ok(worker.posts.some((p) => p.event === 'quota.updated'))
   assert.ok(host.data().storage.lastSnapshot)
@@ -148,7 +158,7 @@ test('saves and clears API key through panel requests', async () => {
 
   const updatesAfterSave = host.callsOf('statusBar.update') as { text: string; tone: string }[]
   const afterSave = updatesAfterSave[updatesAfterSave.length - 1]
-  assert.equal(afterSave.text, 'Synthetic Wk 12%')
+  assert.equal(afterSave.text, 'Synthetic left Wk▰▱▱▱▱12%')
   assert.equal(afterSave.tone, 'warning')
 
   const cleared = await worker.request('auth.clearApiKey')
@@ -181,4 +191,111 @@ test('marks status bar as danger on 401 authentication failure', async () => {
 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
+})
+
+test('the longest stale footer fits the real host text limit', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+
+  let fetchCount = 0
+  stubFetch(() => {
+    fetchCount++
+    if (fetchCount > 1) return new Response('Unavailable', { status: 503 })
+    return new Response(JSON.stringify({
+      planWeeklyLimit: { percentRemaining: 100, nextRegenAt: '9999-12-31T23:59:59.000Z' },
+      search: { hourly: { limit: 100, requests: 0, renewsAt: '9999-12-31T23:59:59.000Z' } }
+    }), { status: 200 })
+  })
+
+  const host = mockHost({ secrets: { apiKey: 'syn_length_test' } })
+  const worker = await mountWorker(main, { host })
+  await worker.request('quota.refresh')
+  const updates = host.callsOf('statusBar.update') as { text: string; tooltip: string }[]
+  const latest = updates[updates.length - 1]
+  assert.equal(latest.text, 'Synthetic left Wk▰▰▰▰▰100% regen>99d Search▰▰▰▰▰100% reset>99d !')
+  assert.equal(latest.text.length, 64)
+  assert.match(latest.tooltip, /Last refresh failed: Synthetic API returned HTTP 503/)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('ticks footer countdowns without fetching, preserves stale quotas, and disposes both timers', async () => {
+  const env = getEnv()
+  savedEnvKey = env?.SYNTHETIC_API_KEY
+  if (env) delete env.SYNTHETIC_API_KEY
+
+  const originalSetInterval = globalThis.setInterval
+  const originalClearInterval = globalThis.clearInterval
+  type Timer = { callback: () => void; intervalMs: number; unref(): void }
+  const timers = new Set<Timer>()
+  globalThis.setInterval = ((callback: () => void, intervalMs: number) => {
+    const timer: Timer = { callback, intervalMs, unref() {} }
+    timers.add(timer)
+    return timer
+  }) as unknown as typeof setInterval
+  globalThis.clearInterval = ((timer: Timer) => {
+    timers.delete(timer)
+  }) as unknown as typeof clearInterval
+
+  let fetchCount = 0
+  stubFetch(() => {
+    fetchCount++
+    if (fetchCount > 1) throw new Error('Offline')
+    return new Response(JSON.stringify({
+      planWeeklyLimit: { percentRemaining: 50, nextRegenAt: '2026-12-02T22:39:16.000Z' },
+      search: { hourly: { limit: 100, requests: 50, renewsAt: '2026-12-02T23:36:00.000Z' } }
+    }), { status: 200 })
+  })
+
+  try {
+    const host = mockHost({
+      secrets: { apiKey: 'syn_timer_test' },
+      settings: { pollIntervalSeconds: 3600 }
+    })
+    const worker = await mountWorker(main, { host })
+    const latest = () => {
+      const updates = host.callsOf('statusBar.update') as { text: string; tone: string; tooltip: string }[]
+      return updates[updates.length - 1]
+    }
+    assert.equal(fetchCount, 1)
+    assert.match(latest().text, /50% regen3m.*50% reset1h/)
+    assert.deepEqual([...timers].map((timer) => timer.intervalMs).sort((a, b) => a - b), [60_000, 3_600_000])
+    const footerTimer = [...timers].find((timer) => timer.intervalMs === 60_000)!
+
+    Date.now = () => NOW + 60_000
+    footerTimer.callback()
+    await Promise.resolve()
+    assert.equal(fetchCount, 1)
+    assert.match(latest().text, /50% regen2m.*50% reset59m/)
+
+    await worker.request('quota.refresh')
+    assert.equal(fetchCount, 2)
+    assert.match(latest().text, /50%.*!$/)
+    Date.now = () => NOW + 4 * 60_000
+    footerTimer.callback()
+    await Promise.resolve()
+    assert.equal(fetchCount, 2)
+    assert.equal(latest().text, 'Synthetic left Wk▰▰▰▱▱50% regen now Search▰▰▰▱▱50% reset56m !')
+    assert.match(latest().tooltip, /Last refresh failed: Offline/)
+
+    await worker.request('auth.clearApiKey')
+    assert.equal(latest().text, 'Synthetic: Set API key')
+    const updateCount = host.callsOf('statusBar.update').length
+    footerTimer.callback()
+    await Promise.resolve()
+    assert.equal(host.callsOf('statusBar.update').length, updateCount)
+    assert.equal(JSON.stringify(host.callsOf('statusBar.update')).includes('syn_timer_test'), false)
+
+    await worker.deactivate()
+    assert.equal(timers.size, 0)
+    footerTimer.callback()
+    await Promise.resolve()
+    assert.equal(host.callsOf('statusBar.update').length, updateCount)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    main.deactivate()
+    globalThis.setInterval = originalSetInterval
+    globalThis.clearInterval = originalClearInterval
+  }
 })

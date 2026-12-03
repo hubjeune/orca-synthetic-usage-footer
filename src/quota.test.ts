@@ -132,7 +132,7 @@ describe('formatStatusBarPresentation & tones', () => {
       settings: DEFAULT_SETTINGS
     }
     const bar = formatStatusBarPresentation(state, NOW)
-    assert.equal(bar.text, 'Synthetic Wk 77% · Search 99%')
+    assert.equal(bar.text, 'Synthetic left Wk▰▰▰▰▱77% regen3m Search▰▰▰▰▰99% reset1h')
     assert.equal(bar.tone, 'neutral')
     assert.equal(bar.icon, 'gauge')
     assert.equal(/5h|5-hour|five-hour/i.test(bar.text), false)
@@ -157,9 +157,9 @@ describe('formatStatusBarPresentation & tones', () => {
         NOW
       ).text
 
-    assert.equal(make('both'), 'Synthetic Wk 77% · Search 99%')
-    assert.equal(make('weekly'), 'Synthetic Wk 77%')
-    assert.equal(make('search'), 'Synthetic Search 99%')
+    assert.equal(make('both'), 'Synthetic left Wk▰▰▰▰▱77% regen3m Search▰▰▰▰▰99% reset1h')
+    assert.equal(make('weekly'), 'Synthetic left Wk▰▰▰▰▱77% regen3m')
+    assert.equal(make('search'), 'Synthetic left Search▰▰▰▰▰99% reset1h')
   })
 
   test('falls back when one of the selected limits is absent', () => {
@@ -182,13 +182,13 @@ describe('formatStatusBarPresentation & tones', () => {
       settings: { ...DEFAULT_SETTINGS, displayMode: 'search' }
     })
 
-    assert.equal(formatStatusBarPresentation(state(weeklyOnly), NOW).text, 'Synthetic Wk 42%')
+    assert.equal(formatStatusBarPresentation(state(weeklyOnly), NOW).text, 'Synthetic left Wk▰▰▱▱▱42%')
     assert.equal(
       formatStatusBarPresentation(
         { ...state(searchOnly), settings: DEFAULT_SETTINGS },
         NOW
       ).text,
-      'Synthetic Search 50%'
+      'Synthetic left Search▰▰▰▱▱50%'
     )
   })
 
@@ -216,6 +216,108 @@ describe('formatStatusBarPresentation & tones', () => {
       NOW
     )
     assert.equal(computeQuotaTone(dangerSnap, DEFAULT_SETTINGS), 'danger')
+  })
+
+  const readyState = (raw: unknown): QuotaState => ({
+    configured: true,
+    keySource: 'secret',
+    status: 'ok',
+    snapshot: parseSyntheticQuotas(raw, NOW),
+    error: null,
+    errorKind: null,
+    lastCheckedAt: NOW,
+    settings: DEFAULT_SETTINGS
+  })
+
+  test('bars show remaining quota at empty, half-full and full limits', () => {
+    for (const [percent, bar] of [[0, '▱▱▱▱▱'], [50, '▰▰▰▱▱'], [100, '▰▰▰▰▰']] as const) {
+      const state = readyState({ planWeeklyLimit: { percentRemaining: percent } })
+      assert.equal(formatStatusBarPresentation(state, NOW).text, `Synthetic left Wk${bar}${percent}%`)
+    }
+    const overLimit = readyState({
+      planWeeklyLimit: { percentRemaining: 150 },
+      search: { hourly: { limit: 250, requests: 300 } }
+    })
+    assert.equal(
+      formatStatusBarPresentation(overLimit, NOW).text,
+      'Synthetic left Wk▰▰▰▰▰100% Search▱▱▱▱▱0%'
+    )
+  })
+
+  test('a zero search limit is empty and finite, including when requests are zero', () => {
+    for (const requests of [0, 10]) {
+      const state = readyState({ search: { hourly: { limit: 0, requests } } })
+      const presentation = formatStatusBarPresentation(state, NOW)
+      assert.equal(presentation.text, 'Synthetic left Search▱▱▱▱▱0%')
+      assert.equal(presentation.tone, 'danger')
+      assert.equal(state.snapshot!.searchHourly!.percentRemaining, 0)
+    }
+  })
+
+  test('omits missing and invalid times without deriving them from polling or retired limits', () => {
+    const state = readyState({
+      planWeeklyLimit: { percentRemaining: 50, nextRegenAt: 'invalid' },
+      search: { hourly: { limit: 100, requests: 50 } },
+      subscription: { limit: 500, requests: 1, renewsAt: '2026-12-03T03:36:00.000Z' }
+    })
+    assert.equal(
+      formatStatusBarPresentation(state, NOW).text,
+      'Synthetic left Wk▰▰▰▱▱50% Search▰▰▰▱▱50%'
+    )
+    assert.equal(
+      formatStatusBarPresentation({
+        ...state,
+        settings: { ...DEFAULT_SETTINGS, pollIntervalSeconds: 3600 }
+      }, NOW).text,
+      formatStatusBarPresentation(state, NOW).text
+    )
+    const freeOnly = readyState({ freeToolCalls: { limit: 100, requests: 10 } })
+    assert.equal(formatStatusBarPresentation(freeOnly, NOW).text, 'Synthetic OK')
+  })
+
+  test('countdowns advance from API event times without assuming quotas replenish', () => {
+    const state = readyState({
+      planWeeklyLimit: { percentRemaining: 50, nextRegenAt: '2026-12-02T22:39:16.000Z' },
+      search: { hourly: { limit: 100, requests: 50, renewsAt: '2026-12-02T22:36:30.000Z' } }
+    })
+    assert.equal(
+      formatStatusBarPresentation(state, NOW).text,
+      'Synthetic left Wk▰▰▰▱▱50% regen3m Search▰▰▰▱▱50% reset<1m'
+    )
+    assert.equal(
+      formatStatusBarPresentation(state, NOW + 60_000).text,
+      'Synthetic left Wk▰▰▰▱▱50% regen2m Search▰▰▰▱▱50% reset now'
+    )
+    assert.equal(
+      formatStatusBarPresentation(state, NOW + 4 * 60_000).text,
+      'Synthetic left Wk▰▰▰▱▱50% regen now Search▰▰▰▱▱50% reset now'
+    )
+  })
+
+  test('uses the leading time unit in the footer and finer detail in the tooltip', () => {
+    const state = readyState({
+      planWeeklyLimit: { percentRemaining: 0.1, nextRegenAt: '2026-12-05T01:36:00.000Z' },
+      search: { hourly: { limit: 100, requests: 1, renewsAt: '2026-12-03T00:41:00.000Z' } }
+    })
+    const presentation = formatStatusBarPresentation(state, NOW)
+    assert.equal(presentation.text, 'Synthetic left Wk▱▱▱▱▱0.1% regen2d Search▰▰▰▰▰99% reset2h')
+    assert.match(presentation.tooltip, /regen in 2d 3h/)
+    assert.match(presentation.tooltip, /resets in 2h 5m/)
+  })
+
+  test('keeps cached bars with a stale warning and removes them on authentication failure', () => {
+    const state = readyState({ planWeeklyLimit: { percentRemaining: 50 } })
+    const stale = formatStatusBarPresentation({
+      ...state, status: 'error', errorKind: 'network', error: 'Offline'
+    }, NOW)
+    assert.equal(stale.text, 'Synthetic left Wk▰▰▰▱▱50% !')
+    assert.equal(stale.tone, 'warning')
+    assert.match(stale.tooltip, /Last refresh failed: Offline/)
+    const auth = formatStatusBarPresentation({
+      ...state, status: 'error', errorKind: 'auth', error: 'Invalid key'
+    }, NOW)
+    assert.equal(auth.text, 'Synthetic: Invalid key')
+    assert.equal(formatStatusBarPresentation({ ...state, status: 'loading', snapshot: null }, NOW).text, 'Synthetic …')
   })
 
   test('formats unconfigured and auth error states cleanly', () => {

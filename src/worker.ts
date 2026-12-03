@@ -16,6 +16,7 @@ const STATUS_BAR_ID = 'quota'
 const SECRET_API_KEY = 'apiKey'
 const STORAGE_LAST_SNAPSHOT = 'lastSnapshot'
 const REQUEST_TIMEOUT_MS = 15_000
+const FOOTER_TICK_MS = 60_000
 
 function readEnvApiKey(): string | null {
   const proc = (
@@ -59,6 +60,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const disposables: Disposable[] = []
   let disposed = false
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let footerTimer: ReturnType<typeof setInterval> | null = null
   let activeFetchController: AbortController | null = null
   let inFlightRefresh: Promise<QuotaState> | null = null
   let statusBarUnavailableLogged = false
@@ -282,7 +284,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     }, intervalMs)
     // Don't prevent Node from exiting cleanly if the host tears down.
     if (typeof (pollTimer as { unref?: () => void }).unref === 'function') {
-      ;(pollTimer as { unref: () => void }).unref()
+      ;(pollTimer as unknown as { unref: () => void }).unref()
     }
   }
 
@@ -403,6 +405,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
         clearInterval(pollTimer)
         pollTimer = null
       }
+      if (footerTimer !== null) {
+        clearInterval(footerTimer)
+        footerTimer = null
+      }
       activeFetchController?.abort()
       activeFetchController = null
       for (const d of disposables) {
@@ -414,7 +420,16 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   // Push initial status bar state, kick off first live refresh, and start polling.
   await pushStatusBar()
+  if (disposed) return
   schedulePolling()
+  // Keep API-provided reset/regen countdowns current even with a long polling
+  // interval or a failed fetch. This only redraws the footer; it spends no quota.
+  footerTimer = setInterval(() => {
+    if (state.snapshot) void pushStatusBar()
+  }, FOOTER_TICK_MS)
+  if (typeof (footerTimer as { unref?: () => void }).unref === 'function') {
+    ;(footerTimer as unknown as { unref: () => void }).unref()
+  }
   await refresh()
 }
 

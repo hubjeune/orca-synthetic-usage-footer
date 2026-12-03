@@ -49,9 +49,9 @@
         "default": "both",
         "enum": ["both", "weekly", "search"],
         "enumLabels": [
-          "Weekly % + Search % (e.g. Synthetic Wk 77% · Search 98%)",
-          "Weekly % only (e.g. Synthetic Wk 77%)",
-          "Search % only (e.g. Synthetic Search 98%)"
+          "Weekly + Search remaining bars and regen/reset times",
+          "Weekly remaining bar and regen time",
+          "Search remaining bar and reset time"
         ]
       },
       {

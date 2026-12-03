@@ -270,25 +270,55 @@ export function computeQuotaTone(snapshot: QuotaSnapshot, settings: PluginSettin
   return 'neutral'
 }
 
-function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode): string {
-  const { weekly, searchHourly } = snapshot
+function formatRemainingBar(percentRemaining: number): string {
+  // statusBar.update only accepts plain text, so approximate the remaining
+  // fraction with five segments and keep the precise percentage beside it.
+  const filled = Math.round(clampPercent(percentRemaining) / 20)
+  return '▰'.repeat(filled) + '▱'.repeat(5 - filled)
+}
 
-  if (mode === 'weekly' && weekly) {
-    return `Synthetic Wk ${formatCompactPercent(weekly.percentRemaining)}`
+function formatFooterQuota(
+  label: string,
+  percentRemaining: number,
+  timestamp: string | null,
+  event: 'regen' | 'reset',
+  now: number
+): string {
+  const countdown = formatCountdown(timestamp, now)
+  // The host caps the entire status text at 64 characters. Use the leading
+  // duration unit here; the tooltip keeps the full countdown. Bound very distant
+  // dates too, so both limits plus a stale marker always fit the host contract.
+  let compactTime = countdown?.split(' ')[0] ?? null
+  if (compactTime?.endsWith('d') && Number.parseInt(compactTime, 10) > 99) compactTime = '>99d'
+  const time = compactTime ? ` ${event}${compactTime === 'now' ? ' ' : ''}${compactTime}` : ''
+  return `${label}${formatRemainingBar(percentRemaining)}${formatCompactPercent(percentRemaining)}${time}`
+}
+
+function formatPrimaryText(snapshot: QuotaSnapshot, mode: DisplayMode, now: number): string {
+  const { weekly, searchHourly } = snapshot
+  const weeklyText = weekly
+    ? formatFooterQuota('Wk', weekly.percentRemaining, weekly.nextRegenAt, 'regen', now)
+    : null
+  const searchText = searchHourly
+    ? formatFooterQuota('Search', searchHourly.percentRemaining, searchHourly.renewsAt, 'reset', now)
+    : null
+
+  if (mode === 'weekly' && weeklyText) {
+    return `Synthetic left ${weeklyText}`
   }
-  if (mode === 'search' && searchHourly) {
-    return `Synthetic Search ${formatCompactPercent(searchHourly.percentRemaining)}`
+  if (mode === 'search' && searchText) {
+    return `Synthetic left ${searchText}`
   }
 
   // Default ('both') or fallback if the chosen quota isn't present on this plan.
   const parts: string[] = []
-  if (weekly) {
-    parts.push(`Wk ${formatCompactPercent(weekly.percentRemaining)}`)
+  if (weeklyText) {
+    parts.push(weeklyText)
   }
-  if (searchHourly) {
-    parts.push(`Search ${formatCompactPercent(searchHourly.percentRemaining)}`)
+  if (searchText) {
+    parts.push(searchText)
   }
-  return parts.length > 0 ? `Synthetic ${parts.join(' · ')}` : 'Synthetic OK'
+  return parts.length > 0 ? `Synthetic left ${parts.join(' ')}` : 'Synthetic OK'
 }
 
 function formatTooltipLines(
@@ -369,14 +399,14 @@ export function formatStatusBarPresentation(
   }
 
   if (state.snapshot) {
-    const baseText = formatPrimaryText(state.snapshot, state.settings.displayMode)
+    const baseText = formatPrimaryText(state.snapshot, state.settings.displayMode, now)
     const baseTone = computeQuotaTone(state.snapshot, state.settings)
     const hasError = state.status === 'error' && state.error !== null
     const tone: StatusTone = hasError && baseTone === 'neutral' ? 'warning' : baseTone
     const icon: StatusIcon =
       tone === 'danger' ? 'error' : tone === 'warning' ? 'warning' : 'gauge'
     return {
-      text: hasError ? `${baseText} (!)` : baseText,
+      text: hasError ? `${baseText} !` : baseText,
       icon,
       tone,
       tooltip: formatTooltipLines(state.snapshot, now, hasError ? state.error : null),
